@@ -1,5 +1,7 @@
 """Checking letters against LaTeX and PDF manuscripts."""
 
+import json
+
 import pytest
 
 from fixtures import REVISED_PAGES, make_pdf, pdf_line_numbers
@@ -289,3 +291,63 @@ def test_two_column_line_numbers(tmp_path):
     joined = " ".join(f"{t}@{n}" for t, n in zip(stream.tokens, stream.lines))
     assert "left@1 column@1 line@1 1@1" in joined
     assert "right@11 column@11 line@11 3@11" in joined
+
+
+def test_labelled_letter_with_unanswered_comment_fails(files, tmp_path, capsys):
+    from rebuttal_check.cli import main
+
+    letter = tmp_path / "r.md"
+    letter.write_text("""**Comment 1:** First.
+
+**Response:** Thanks.
+
+**Comment 2:** Never answered.
+
+**Comment 3:** Last.
+
+**Response:** Thanks again.
+""", encoding="utf-8")
+    assert main([str(letter), "-r", str(files["tex"])]) == 1
+    assert "NO RESPONSE" in capsys.readouterr().out
+
+
+def test_location_line_after_a_labelled_quote(files):
+    letter = """**Comment 1:** C.
+
+**Response:** We removed the claim.
+Original text: We believe the effect is universal across all climates.
+Location: page 2
+Revised text: Our results are limited to one summer and one city.
+Location: page 2
+"""
+    (res,) = check_items(parse_letter(letter, "markdown"), load([str(files["pdf"])]))
+    assert [f.status for f in res.findings] == [OK, OLD_PRESENT]
+
+
+def test_import_subimport_and_missing_inputs(tmp_path, capsys):
+    from rebuttal_check.cli import main
+
+    (tmp_path / "chapters" / "results").mkdir(parents=True)
+    (tmp_path / "chapters" / "results" / "main.tex").write_text(
+        "\\subimport{./}{detail}\nResults text.\n", encoding="utf-8")
+    (tmp_path / "chapters" / "results" / "detail.tex").write_text(
+        "We believe the effect is universal across all climates.\n", encoding="utf-8")
+    (tmp_path / "chapters" / "intro.tex").write_text("Intro text.\n", encoding="utf-8")
+    main_tex = tmp_path / "paper.tex"
+    main_tex.write_text("\\documentclass{article}\n\\input{glyphtounicode}\n\\begin{document}\n"
+                        "\\import{chapters/}{intro}\n\\import{chapters/results/}{main.tex}\n"
+                        "\\input{tables/missing}\n\\end{document}\n", encoding="utf-8")
+    revised = load([str(main_tex)])
+    assert revised.tex.tokens[:2] == ["intro", "text"]
+    assert len(revised.warnings) == 1 and "tables/missing" in revised.warnings[0]
+    letter = tmp_path / "r.md"
+    letter.write_text("### Comment 1\n> C.\n\nResponse: We removed \"We believe the effect is universal "
+                      "across all climates.\"\n", encoding="utf-8")
+    (res,) = check_items(parse_letter(letter.read_text(encoding="utf-8"), "markdown"), revised)
+    assert res.status == OLD_PRESENT
+    assert main([str(letter), "-r", str(main_tex)]) == 1
+    assert "warning:" in capsys.readouterr().out
+    assert main([str(letter), "-r", str(main_tex), "-f", "json"]) == 1
+    captured = capsys.readouterr()
+    assert "tables/missing" in captured.err
+    assert "tables/missing" in json.loads(captured.out)["warnings"][0]

@@ -46,7 +46,7 @@ rebuttal-check response.md --parse-only                        # show how the le
 
 | Option | Default | Meaning |
 |---|---|---|
-| `-r`, `--revised FILE ...` | | The revised manuscript: one or more `.tex` files (in order; `\input` and `\include` are followed) and/or one PDF. |
+| `-r`, `--revised FILE ...` | | The revised manuscript: one or more `.tex` files (in order; `\input`, `\include`, `\import` and `\subimport` are followed, and an included file that cannot be found is reported as a warning) and/or one PDF. |
 | `--original FILE ...` | | The original manuscript. Confirms that quoted old text was there before and notes new text that was already there. |
 | `-f`, `--format` | `text` | `text`, `markdown` (a table, e.g. for a pull request comment) or `json`. |
 | `-o`, `--output FILE` | | Write the report to a file. |
@@ -156,7 +156,9 @@ In LaTeX, comment and response environments are recognised:
 ```
 
 When the tool cannot tell the comment from the response, the item is `not checkable` and only the
-explicit markers below are used, never phrases that may be the reviewer's own words.
+explicit markers below are used, never phrases that may be the reviewer's own words. In a letter
+that marks most responses with a label or a reply environment, a comment that runs into the next
+comment without one is reported as `no response`.
 
 ### Marking changes explicitly (recommended)
 
@@ -175,9 +177,10 @@ A passage in a fenced block.
 ````
 
 Labels: `Revised text:`, `New text:`, `Added text:`, `Changed to:`, `Now reads:` for new text;
-`Original text:`, `Old text:`, `Previous text:`, `Removed text:` for old text; `Location: p. 5,
-lines 3-4` for a reference that applies to the whole response. The text follows on the same line,
-in the next paragraph, a blockquote or a fenced block.
+`Original text:`, `Old text:`, `Previous text:`, `Removed text:` for old text. The text follows on
+the same line, in the next paragraph, a blockquote or a fenced block, and ends at a blank line or
+the next label. `Location: p. 5, lines 3-4` on the line right after a quote belongs to that quote;
+elsewhere it applies to the whole response.
 
 In LaTeX, the same with environments (and the same labels as in Markdown). These definitions
 print them as quotes; copy them into the letter's preamble or use your own:
@@ -204,9 +207,13 @@ Without explicit markers, a quoted passage counts only when a phrase in the resp
 the manuscript, within the same sentence:
 
 - new text: "now reads", "reads as follows", "has been changed / revised / rewritten to", "was
-  replaced by", "we (have) added / inserted / rewrote", "has been added", "as follows", ...
+  replaced by", "we (have) added / inserted", "has been added", "as follows", ...
+- new text after a colon, "as follows" or "to read" only: "we revised / rewrote / rephrased /
+  corrected / clarified / expanded ..." (without the colon the quote may be the old wording).
 - old text: "previously read", "the original sentence was", "we removed / deleted", "has been
   removed", ...
+- between "we" and the verb a few words are allowed: "we agree and have removed", "we have now
+  also added", "we have therefore revised ... as follows:".
 - pairs: changed "A" to "B", replaced "A" with "B", "A" has been changed to "B", "A" -> "B".
 
 Quotes can be `"..."`, `“...”`, ` ``...'' `, `\textit{...}`, `\emph{...}`, a `quote` or
@@ -234,9 +241,14 @@ a reference next to the quote, all page and line references in the response appl
 - **Pages** come from the PDF (pdfminer.six). Words hyphenated across a line or page break are
   joined.
 - **Line numbers** are only used when the PDF prints them in a margin or gutter column, as the
-  lineno package does: a column of numbers counting up by one that no text overlaps. Each text
-  line takes the number printed beside it. Without such numbers, line references are reported as
-  "not checked", never guessed.
+  lineno package does: a column of numbers counting up by a constant step, about one line apart,
+  standing beside text lines, with no text line running across it (this rules out section
+  numbers and numbered table columns). Each text line takes the number of the nearest column on
+  the side where its numbers are printed, so in two-column layouts the right column uses the
+  numbers in the gutter. With `\modulolinenumbers[N]`, lines between two printed numbers are
+  counted only where the two numbers are exactly N regular lines apart. When a line has no
+  number beside it, its line references are reported as "not checked", never guessed. Tested
+  against pdflatex output in one and two columns at 10 and 11 pt.
 - **Section references** are listed but not checked.
 
 ## Pair it with latexdiff
@@ -278,7 +290,13 @@ for result in check_items(items, load(["revised.tex"]), settings=Settings(simila
   passage can turn an exact match into `wording differs`. Scanned PDFs have no text.
 - Page numbers are PDF page numbers (use `--page-offset` if the printed numbers differ). Line
   numbers are only checked on pages where a line-number column is found; lineno sometimes prints
-  a paragraph's last number next to a float instead of the line, which then has no number.
+  a paragraph's last number next to a float instead of the line, which then has no number. With
+  `\modulolinenumbers`, lines next to a heading, float or display, where the spacing is not
+  regular, have no number.
+- A comment left out of the letter altogether (a gap in the numbering) is not detected; only the
+  comments that are in the letter are checked.
+- With `--original`, new text that was already in the original manuscript only gets a note; the
+  item is not failed for it.
 - Math in a Markdown quote is compared as plain words, so it may not match LaTeX source.
 - Section references are not checked.
 
@@ -300,8 +318,10 @@ python -m pip install -e ".[test]"
 python -m pytest
 ```
 
-The tests build their PDFs on the fly with reportlab: manuscripts with and without lineno-style
-line numbers, two-column pages, hyphenation across lines and pages. Letters that the tool
+Most test PDFs are built on the fly with reportlab: manuscripts with and without lineno-style
+line numbers, two-column pages, hyphenation across lines and pages. `tests/data` also holds small
+two-column manuscripts compiled by pdflatex with lineno (plain and `\modulolinenumbers[5]`); their
+`.aux` files give the true line numbers of `\linelabel` marks, and the `.tex` files rebuild them. Letters that the tool
 misreads (with a description of their layout) are especially welcome as bug reports.
 
 ## License

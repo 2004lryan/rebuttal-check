@@ -321,3 +321,53 @@ def test_normalisation_of_spaces_quotes_ligatures_and_accents():
     nbsp, em, ideo = "\u00a0", "\u2003", "\u3000"
     a = tokens(f"The{nbsp}e\ufb03cient{em}na\u00efve{ideo}model \u2014 \u201cquoted\u201d [12]")
     assert a == ["the", "efficient", "naive", "model", "quoted"]
+
+
+def test_words_between_we_and_the_verb():
+    assert _quotes('We agree and have removed the sentence "The effect is universal across climates."') == [
+        ("old", "The effect is universal across climates.")]
+    assert _quotes('We agree and have added: "Alpha beta gamma delta."') == [("new", "Alpha beta gamma delta.")]
+    assert _quotes('We have clarified this in Section 2 (lines 3-4): "Alpha beta gamma delta."') == [
+        ("new", "Alpha beta gamma delta.")]
+    assert _quotes('We have therefore revised the paragraph as follows: "Alpha beta gamma delta."') == [
+        ("new", "Alpha beta gamma delta.")]
+
+
+def test_reviewer_quotes_after_we_are_not_taken():
+    # Without a colon, the quote after "corrected" or "clarified" may be the old wording.
+    assert _quotes('We corrected "teh results are here" in the abstract.') == []
+    assert _quotes('We agree and have clarified the issue raised in "the second comment of the reviewer".') == []
+    assert _quotes('We agree with the reviewer that "the effect is overstated here".') == []
+    assert _quotes('The reviewer notes "the claim is too strong here"; we have revised the discussion.') == []
+
+
+def test_labelled_quote_stops_at_the_next_label():
+    text = """**Comment 1:** C.
+
+**Response:** We removed the claim.
+Original text: We believe the effect is universal across all climates.
+Location: page 2, lines 10-11
+Revised text: Our results are limited to one summer and one city.
+Location: p. 3
+Response to the editor: thanks.
+"""
+    (item,) = parse_letter(text, "markdown")
+    assert roles(item) == [("old", "We believe the effect is universal across all climates."),
+                           ("new", "Our results are limited to one summer and one city.")]
+    assert [r.text for r in item.quotes[0].refs] == ["page 2", "lines 10-11"]
+    assert [r.text for r in item.quotes[1].refs] == ["p. 3"]
+
+
+def test_comment_without_response_in_a_labelled_letter():
+    text = """**Comment 2.4:** First.
+
+**Response:** Done.
+
+**Comment 2.5:** This comment was never answered.
+**Comment 2.6:** Last.
+
+**Response:** Done too.
+"""
+    items = parse_letter(text, "markdown")
+    assert [(it.comment_id, it.response, it.no_response_label) for it in items] == [
+        ("2.4", "Done.", False), ("2.5", "", True), ("2.6", "Done too.", False)]

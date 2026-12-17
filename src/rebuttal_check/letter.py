@@ -61,6 +61,9 @@ class Item:
     quotes: list[Quote] = field(default_factory=list)
     refs: list[Ref] = field(default_factory=list)
     auto_id: bool = False
+    #: True when the letter marks responses with labels or environments and this item has none:
+    #: the comment is taken to have no response.
+    no_response_label: bool = False
 
     @property
     def label(self) -> str:
@@ -411,6 +414,9 @@ def _quote_spans(text: str, fmt: str) -> list[_Span]:
 
 
 _VERBS_CHANGE = r"(?:changed|revised|modified|amended|rewritten|reworded|rephrased|updated|corrected|replaced|edited|expanded|extended|clarified|reformulated)"
+# "we", then a few words such as "agree and have" or "have now also", then the verb.
+_WE = (r"we\s+(?:(?:and|have|has|now|also|therefore|thus|hence|accordingly|further|then|agree|fully|"
+       r"indeed|so|consequently|subsequently)\s+){0,4}")
 _NEW_TRIGGERS = [
     r"now\s+reads?(?:\s+as\s+follows)?",
     r"now\s+(?:states?|says|writes|runs)",
@@ -418,8 +424,8 @@ _NEW_TRIGGERS = [
     r"(?:has|have)\s+been\s+" + _VERBS_CHANGE + r"\s+(?:to|as|into|with|by)(?:\s+read)?",
     r"(?:was|were|is|are)\s+(?:now\s+)?" + _VERBS_CHANGE + r"\s+(?:to|as|into|with|by)(?:\s+read)?",
     r"(?:is|are)\s+now",
-    r"we\s+(?:have\s+)?(?:now\s+)?(?:also\s+)?(?:added|inserted|included|appended|introduced|written|wrote|rewritten|rewrote|rephrased|reworded)",
-    r"we\s+(?:have\s+)?(?:now\s+)?(?:" + _VERBS_CHANGE + r"|changed)\s+(?:it|this|the\s+\w+(?:\s+\w+)?)\s+(?:to|as|into)(?:\s+read)?",
+    _WE + r"(?:added|inserted|included|appended|introduced|written|wrote)",
+    _WE + r"(?:" + _VERBS_CHANGE + r"|changed)\s+(?:it|this|the\s+\w+(?:\s+\w+)?)\s+(?:to|as|into)(?:\s+read)?",
     r"(?:has|have)\s+been\s+(?:added|inserted|included|appended|introduced)",
     r"(?:was|were)\s+(?:added|inserted|included|appended|introduced)",
     r"(?:added|inserted|included)\s+the\s+following",
@@ -431,7 +437,7 @@ _NEW_TRIGGERS = [
 _OLD_TRIGGERS = [
     r"(?:previously|originally|formerly|earlier)\s+(?:read|reads|said|stated|was|were)",
     r"the\s+(?:original|old|previous|former)\s+(?:text|sentences?|wording|version|passage|statement)(?:\s+(?:was|read|reads|is))?",
-    r"we\s+(?:have\s+)?(?:now\s+)?(?:also\s+)?(?:removed|deleted|dropped|omitted)",
+    _WE + r"(?:removed|deleted|dropped|omitted)",
     r"(?:has|have)\s+been\s+(?:removed|deleted|dropped|omitted)",
     r"(?:was|were)\s+(?:removed|deleted|dropped|omitted)",
 ]
@@ -439,7 +445,15 @@ _PAIR_VERB = re.compile(r"\b(?:changed|revised|replaced|reworded|rephrased|corre
                         r"(?:\s+(?:the\s+)?(?:\w+\s*){0,2})?(?:\s+from)?\s*:?\s*$", re.I)
 _PAIR_JOIN = re.compile(r"\s*,?\s*(?:to|with|by|into|for)(?:\s+(?:read|the\s+\w+))?\s*:?\s*$", re.I)
 _ARROW = re.compile(r"^\s*(?:->|-->|\u2192|\u27f6|=>|\$\\(?:to|rightarrow|longrightarrow)\$|\\(?:to|rightarrow)\b)\s*$")
+# Verbs after which a quote may be the old or the new wording ("we corrected "teh""): the quote
+# counts as new text only after a colon, "as follows" or "to read".
+_NEW_COLON_TRIGGERS = [
+    _WE + r"(?:rewritten|rewrote|rephrased|reworded|revised|modified|amended|corrected|updated|extended|"
+          r"expanded|clarified|changed|edited|improved|elaborated)",
+]
 _NEW_RE = re.compile(r"\b(?:" + "|".join(_NEW_TRIGGERS) + r")\b", re.I)
+_NEW_COLON_RE = re.compile(r"\b(?:" + "|".join(_NEW_COLON_TRIGGERS) + r")\b", re.I)
+_COLON_GAP = re.compile(r":\s*(?:\*\*|__|\}|\\\\)?\s*$|\b(?:as\s+follows|to\s+read|now\s+reads?|reads)\b", re.I)
 _OLD_RE = re.compile(r"\b(?:" + "|".join(_OLD_TRIGGERS) + r")\b", re.I)
 _PASSIVE_RE = re.compile(r"^(?:has|have|was|were|is|are)\b", re.I)
 _ABBREV = {"p", "pp", "l", "ll", "sec", "secs", "sect", "fig", "figs", "eq", "eqs", "e.g", "i.e",
@@ -512,12 +526,12 @@ def _heuristic_quotes(text: str, fmt: str) -> list[tuple[str, _Span, str, list[R
             used.update({i, i + 1})
 
     triggers = []
-    for role, rx in (("old", _OLD_RE), ("new", _NEW_RE)):
+    for role, rx, colon in (("old", _OLD_RE, False), ("new", _NEW_RE, False), ("new", _NEW_COLON_RE, True)):
         for m in rx.finditer(text):
             if not inside(m.start()):
-                triggers.append((m.start(), m.end(), role, m.group(0)))
+                triggers.append((m.start(), m.end(), role, m.group(0), colon))
     triggers.sort()
-    for tstart, tend, role, phrase in triggers:
+    for tstart, tend, role, phrase, colon in triggers:
         how = 'phrase "' + re.sub(r"\s+", " ", phrase) + '"'
         nxt = next((k for k, s in enumerate(spans) if s.start >= tend), None)
         prev = next((k for k in range(len(spans) - 1, -1, -1) if spans[k].end <= tstart), None)
@@ -534,6 +548,8 @@ def _heuristic_quotes(text: str, fmt: str) -> list[tuple[str, _Span, str, list[R
                 continue
             gap = text[tend:spans[k].start] if direction == "next" else text[spans[k].end:tstart]
             if direction == "next" and any(tend <= s.start < spans[k].start for s in spans):
+                continue
+            if colon and (direction != "next" or not _COLON_GAP.search(gap)):
                 continue
             if _gap_ok(gap, 160 if direction == "next" else 40):
                 found.append((role, spans[k], how, refs_for(k, tstart)))
@@ -644,8 +660,7 @@ def _explicit_quotes(text: str, fmt: str) -> tuple[list[tuple[str, str, str, str
             content_parts.append(rest)
             end_line = k + 1
             # A quote that continues on following lines until a blank line.
-            while end_line < len(lines) and lines[end_line].strip() and not (
-                    NEW_LABEL.match(_plain_line(lines[end_line], fmt)) or OLD_LABEL.match(_plain_line(lines[end_line], fmt))):
+            while end_line < len(lines) and lines[end_line].strip() and not _is_label_line(lines[end_line], fmt):
                 content_parts.append(lines[end_line])
                 end_line += 1
         else:
@@ -672,9 +687,16 @@ def _explicit_quotes(text: str, fmt: str) -> tuple[list[tuple[str, str, str, str
                     content_parts.append(joined[mq.end():cend])
                     end_line += joined[:after].count("\n") + 1
                 else:
-                    while end_line < len(lines) and lines[end_line].strip():
+                    while end_line < len(lines) and lines[end_line].strip() and not _is_label_line(lines[end_line], fmt):
                         content_parts.append(lines[end_line])
                         end_line += 1
+        if end_line < len(lines):
+            # "Location: ..." on the line right after a quote belongs to that quote.
+            nxt = _plain_line(re.sub(r"^\s*>\s?", "", lines[end_line]) if fmt == "markdown" else lines[end_line], fmt)
+            m_after = LOCATION_LABEL.match(nxt)
+            if m_after and not loc:
+                loc = m_after.group("loc")
+                end_line += 1
         end_off = offsets[end_line] if end_line < len(lines) else len(text)
         content = "\n".join(content_parts)
         if content.strip():
@@ -683,6 +705,15 @@ def _explicit_quotes(text: str, fmt: str) -> tuple[list[tuple[str, str, str, str
         k = max(end_line, k + 1)
     found.sort(key=lambda f: f[0])
     return [(role, content, how, loc) for _, role, content, how, loc in found], text, locations
+
+
+def _is_label_line(raw: str, fmt: str) -> bool:
+    """A line that starts something else: a quote label, a location, a response or a comment."""
+    plain = _plain_line(re.sub(r"^\s*>\s?", "", raw) if fmt == "markdown" else raw, fmt)
+    if NEW_LABEL.match(plain) or OLD_LABEL.match(plain) or LOCATION_LABEL.match(plain) or _RESPONSE_LABEL.match(plain):
+        return True
+    m = _COMMENT_LABEL.match(plain)
+    return bool(m and (not m.group("after").strip() or re.match(r"^\s*[(:.)\]\u2013\u2014-]", m.group("after"))))
 
 
 def _make_quote(role: str, raw: str, fmt: str, how: str, refs: list[Ref]) -> Quote | None:
@@ -748,6 +779,7 @@ def parse_letter(source: str, fmt: str = "markdown") -> list[Item]:
     items: list[Item] = []
     reviewer: str | None = None
     counters: dict[str | None, int] = {}
+    hows: list[str | None] = []
     k = 0
     while k < len(events):
         ev = events[k]
@@ -778,11 +810,13 @@ def parse_letter(source: str, fmt: str = "markdown") -> list[Item]:
 
         comment_raw: str
         response_raw: str | None
+        how = None
         body_start = cenv.end if cenv else ev.body
         region = text[body_start:region_end]
         if cenv is not None:
             comment_raw = text[cenv.content[0]:cenv.content[1]]
             replies = _reply_envs(region) if fmt == "latex" else []
+            how = "env"
             if replies:
                 response_raw = "\n".join(replies)
             else:
@@ -796,8 +830,10 @@ def parse_letter(source: str, fmt: str = "markdown") -> list[Item]:
                 first_reply = re.search(r"\\begin\s*\{(" + "|".join(sorted(REPLY_ENVS)) + r")\}", body)
                 comment_raw = body[:first_reply.start()]
                 response_raw = "\n".join(replies)
+                how = "env"
             elif split:
                 comment_raw, response_raw = split
+                how = "label"
             else:
                 lead = _leading_quote_split(body, fmt)
                 if lead:
@@ -815,7 +851,15 @@ def parse_letter(source: str, fmt: str = "markdown") -> list[Item]:
             item.quotes, _ = _quotes_for(body_raw, fmt, heuristics=False)
             item.refs = [r for q in item.quotes for r in q.refs]
         items.append(item)
+        hows.append(how)
         k += 1
+    # In a letter that marks its responses, an item without a marker has no response.
+    marked = sum(1 for h in hows if h)
+    if marked >= 2 and marked * 2 >= len(items):
+        for item in items:
+            if item.response is None and not item.quotes:
+                item.response = ""
+                item.no_response_label = True
     return items
 
 

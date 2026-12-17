@@ -161,7 +161,10 @@ def _check_item(item: Item, revised: Manuscript, original: Manuscript | None, se
                                     "start the response with \"Response:\" or use a reply environment"))
     else:
         text = " ".join(t for t, _ in words(item.response) if t != PLACEHOLDER)
-        if not text or text in _EMPTY_RESPONSES:
+        if item.no_response_label:
+            res.findings.append(Finding(NO_RESPONSE, "the comment has no response (no \"Response:\" label "
+                                        "or reply environment before the next comment)"))
+        elif not text or text in _EMPTY_RESPONSES:
             res.findings.append(Finding(NO_RESPONSE, "the comment has no response"))
     if not item.quotes and not any(f.status == NO_RESPONSE for f in res.findings):
         if item.response:
