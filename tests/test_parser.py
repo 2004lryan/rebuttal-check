@@ -371,3 +371,53 @@ def test_comment_without_response_in_a_labelled_letter():
     items = parse_letter(text, "markdown")
     assert [(it.comment_id, it.response, it.no_response_label) for it in items] == [
         ("2.4", "Done.", False), ("2.5", "", True), ("2.6", "Done too.", False)]
+
+
+def test_bold_labels_without_punctuation():
+    md = """## Reviewer 1
+
+**Comment 1.1** Please state the sample size.
+
+**Response 1.1** We added: "We collected many records from rooftop stations."
+
+**Reviewer 1, Comment 2** Shorten it.
+
+Reply 1.2: Done.
+
+__Comment 3__ Third.
+
+**Answer 3:** Yes.
+"""
+    items = parse_letter(md, "markdown")
+    assert [(it.label, it.comment, it.response) for it in items] == [
+        ("Reviewer 1, Comment 1.1", "Please state the sample size.",
+         'We added: "We collected many records from rooftop stations."'),
+        ("Reviewer 1, Comment 2", "Shorten it.", "Done."),
+        ("Reviewer 1, Comment 3", "Third.", "Yes.")]
+    assert roles(items[0]) == [("new", "We collected many records from rooftop stations.")]
+    tex = r"""\begin{document}
+\section*{Reviewer 1}
+\textbf{Comment 1.1} Please state the sample size.
+
+\textbf{Response 1.1} Done.
+
+{\bf Comment 1.2} Shorten it.
+
+\textbf{Reply} Shortened.
+\end{document}
+"""
+    assert [(it.label, it.comment, it.response) for it in parse_letter(tex, "latex")] == [
+        ("Reviewer 1, Comment 1.1", "Please state the sample size.", "Done."),
+        ("Reviewer 1, Comment 1.2", "Shorten it.", "Shortened.")]
+
+
+def test_bold_prose_is_not_a_label():
+    md = "### Comment 1\n> C.\n\nResponse: Done.\n\n**Comment 2 of the reviewer was helpful** and we thank them.\n"
+    assert len(parse_letter(md, "markdown")) == 1
+
+
+def test_lineno_commands_and_footnotes():
+    assert tokens(latex_to_text(r"A \linelabel{x}sentence\linelabel{y} as on line~\lineref{x}.")) == [
+        "a", "sentence", "as", "on", "line"]
+    text = latex_to_text(r"Readings were corrected\footnote{Weekly comparisons.} before use.", footnotes_last=True)
+    assert tokens(text) == ["readings", "were", "corrected", "before", "use", "weekly", "comparisons"]

@@ -139,11 +139,16 @@ _EDITOR_HEAD = re.compile(
     r"(?:\s+comments?)?\s*[:.]?\s*$", re.I)
 _RESPONSE_LABEL = re.compile(
     r"^(?:(?:the\s+)?authors?['\u2019]?s?\s+|our\s+)?(?:response|reply|answer|rebuttal)"
+    r"(?:\s*\#?\s*\d+(?:[.\-]\d+)*[a-z]?)?"
     r"(?:\s+to\s+(?:the\s+)?(?:comment|point|remark|question|issue|reviewer)?\s*[\w.\-]*)?"
     r"\s*(?:[:.\u2013\u2014-]|$)", re.I)
+# A response label alone, e.g. inside bold markup with the text after the markup.
+_RESPONSE_WORD_ONLY = re.compile(
+    r"^(?:(?:the\s+)?authors?['\u2019]?s?\s+|our\s+)?(?:response|reply|answer|rebuttal)"
+    r"(?:\s*\#?\s*\d+(?:[.\-]\d+)*[a-z]?)?(?P<after>.*)$", re.I)
 _RAW_RESPONSE_WORD = re.compile(r"(?:response|reply|answer|rebuttal)", re.I)
 _RAW_TAIL = re.compile(
-    r"(?:\s+to\s+(?:the\s+)?(?:comment|point|remark|question|issue|reviewer)?\s*[\w.\-]*)?"
+    r"(?:\s*\#?\s*\d+(?:[.\-]\d+)*[a-z]?)?(?:\s+to\s+(?:the\s+)?(?:comment|point|remark|question|issue|reviewer)?\s*[\w.\-]*)?"
     r"(?:\s*\([^)\n]{0,60}\))?(?:\s|[:.\u2013\u2014\-)\]}]|\*\*|__|\*|_)*")
 
 NEW_LABEL = re.compile(
@@ -172,6 +177,25 @@ def _plain_line(line: str, fmt: str) -> str:
     t = t.replace("**", "").replace("__", "")
     t = re.sub(r"^\s*[*_]+|[*_]+\s*$", "", t)
     return t.strip()
+
+
+def _bold_label(raw: str, fmt: str, pattern: re.Pattern) -> bool:
+    """The line starts with a label set in bold (or similar), such as "**Comment 1.1** Please ..." or
+    ``\\textbf{Comment 1.1} Please ...``: the whole bold part is the label."""
+    if fmt == "markdown":
+        m = re.match(r"^\s*(\*\*|__)(.+?)\1", raw)
+        inner = m.group(2) if m else None
+    else:
+        m = re.match(r"^\s*(?:\\noindent\s*)?(?:\\(?:textbf|textsc|underline|emph|textit)\s*\{|\{\\(?:bf|bfseries|itshape|em|it)\b)", raw)
+        inner = None
+        if m:
+            brace = raw.index("{", m.start())
+            end = skip_group(raw, brace)
+            inner = latex_to_text(raw[brace + 1:end - 1])
+    if not inner:
+        return False
+    lm = pattern.match(re.sub(r"\s+", " ", inner).strip())
+    return bool(lm and not lm.group("after").strip(" :.\u2013\u2014-"))
 
 
 def _is_heading(line: str, fmt: str) -> bool:
@@ -245,7 +269,8 @@ def _scan(text: str, start: int, end: int, fmt: str) -> list[_Event]:
         m = _COMMENT_LABEL.match(plain)
         if m:
             after = m.group("after")
-            if heading or not after.strip() or re.match(r"^\s*[(:.)\]\u2013\u2014-]", after):
+            if heading or not after.strip() or re.match(r"^\s*[(:.)\]\u2013\u2014-]", after) \
+                    or _bold_label(raw, fmt, _COMMENT_LABEL):
                 rev = m.group("rev1") or m.group("rev3") or m.group("rev4")
                 cid = m.group("id1") or m.group("id2") or m.group("id3") or m.group("id4")
                 if m.group("rev3") or m.group("rev4"):
@@ -291,7 +316,7 @@ def _response_split(body: str, fmt: str) -> tuple[str, str] | None:
         if in_fence or not raw.strip():
             continue
         plain = _plain_line(re.sub(r"^\s*>\s?", "", raw) if fmt == "markdown" else raw, fmt)
-        if _RESPONSE_LABEL.match(plain):
+        if _RESPONSE_LABEL.match(plain) or _bold_label(raw, fmt, _RESPONSE_WORD_ONLY):
             cut = _label_end(raw, _RAW_RESPONSE_WORD)
             return body[:line_start], body[line_start + cut:]
     return None
