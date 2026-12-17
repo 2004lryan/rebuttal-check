@@ -135,8 +135,9 @@ references, and line references if the PDF was compiled with line numbers.
 
 ### Comments and responses
 
-A new item starts at a line that begins with a comment label, as a heading, in bold, or as plain
-text followed by `:` or `.`:
+A new item starts at a line that begins with a comment label: as a heading, in bold (also
+`**Comment 1.1** Please ...` or `\textbf{Comment 1.1} Please ...` with no punctuation), or as
+plain text followed by `:` or `.`:
 
 - `Comment 1.2`, `Point 3`, `Remark 4`, `Question 2`, `Issue 1`, `Concern 5`
 - `Reviewer 2, Comment 3`, `Referee 1 Point 4`
@@ -146,7 +147,8 @@ Reviewer sections are headings such as `## Reviewer 2`, `\section*{Response to R
 `Referee B`, `Editor` or `Associate Editor`.
 
 Inside an item, the response starts at a line beginning with `Response:`, `Reply:`, `Answer:`,
-`Our response:` or `Authors' response:` (bold or not). In Markdown, a comment quoted as a
+`Our response:` or `Authors' response:`, also numbered (`Response 1.1:`) or in bold without the
+colon (`**Response 1.1** We ...`). In Markdown, a comment quoted as a
 `> blockquote` at the top of the item is also understood; everything after it is the response.
 In LaTeX, comment and response environments are recognised:
 
@@ -231,24 +233,42 @@ a reference next to the quote, all page and line references in the response appl
   package) disappear. Case, punctuation, spacing (including non-breaking and full-width spaces),
   ligatures and accents do not matter, and numeric citations like `[12]` are ignored.
 - **Math, citations and cross-references** in a LaTeX quote (`$...$`, `\cite{}`, `\ref{}`) may
-  stand for up to eight words of a PDF. Against LaTeX source, numbers in a quote that the source
-  writes as `\ref` or `\cite` may be missing.
+  stand for up to eight words of a PDF.
+- **Citations and cross-references in the LaTeX source** (`\citet`, `\citep`, `\ref`, `\autoref`,
+  `\cref`, ...) may stand for up to eight words of a quote that look like their printed form:
+  "Figure 1", "Section 2", "Eq. 3" for a cross-reference; author names, "et al.", "and" and
+  years for a citation. A name or year in the quote must appear in the citation key when the
+  keys contain names and years, so "Jones et al. (2021)" does not pass for `\citet{smith2020}`.
+  Inline math in the source may stand for up to eight short words. When a PDF is given too and
+  the quote is in the PDF word for word, the item is `ok` even if the source did not match.
+- **Footnotes**: in the source, footnote text is moved to the end (a PDF prints it at the foot of
+  the page), so a quote that runs over a footnote mark still matches; in a PDF, superscript
+  footnote marks and citation numbers are ignored.
 - **Near misses** are found by comparing the quote with the most similar passage of the
   manuscript (difflib). From `--similarity` (0.8) on the item is `wording differs`.
 - **Old text** is reported when it occurs word for word anywhere except inside the matching new
   text (so changing "the model was fitted" to "the model was fitted by least squares" is not a
   false alarm).
 - **Pages** come from the PDF (pdfminer.six). Words hyphenated across a line or page break are
-  joined.
-- **Line numbers** are only used when the PDF prints them in a margin or gutter column, as the
-  lineno package does: a column of numbers counting up by a constant step, about one line apart,
-  standing beside text lines, with no text line running across it (this rules out section
-  numbers and numbered table columns). Each text line takes the number of the nearest column on
-  the side where its numbers are printed, so in two-column layouts the right column uses the
+  joined. A quote that runs over a page break may skip up to 150 words there (the footnotes at
+  the foot of the page, the running header, a table or figure at the top of the next page),
+  after at least three matching words near the end of the page.
+- **Repeated passages**: when the quoted text occurs more than once, the occurrence on the cited
+  page and lines (or the nearest one) is judged.
+- **Line numbers** are only used when the PDF prints them in a column, as the lineno package
+  does: numbers counting up by a constant step, about one line apart, standing beside text
+  lines. A column in the left or right margin (outside the document's text block) must not be
+  crossed by any text of its page. A column inside the text block (the gutter of a two-column
+  page) must not be crossed near its numbers, must run along a good part of the page and must
+  have text close by on both sides. This rules out section numbers and numbered table columns,
+  also on a page that holds only a table. Each text line takes the number of the nearest column
+  on the side where its numbers are printed, so in two-column layouts the right column uses the
   numbers in the gutter. With `\modulolinenumbers[N]`, lines between two printed numbers are
   counted only where the two numbers are exactly N regular lines apart. When a line has no
   number beside it, its line references are reported as "not checked", never guessed. Tested
-  against pdflatex output in one and two columns at 10 and 11 pt.
+  against pdflatex output: one column with numbers on the left and on the right
+  (`\usepackage[right]{lineno}`), two columns at 10 and 11 pt, every fifth line numbered, and
+  pages with a numbered table.
 - **Section references** are listed but not checked.
 
 ## Pair it with latexdiff
@@ -286,8 +306,15 @@ for result in check_items(items, load(["revised.tex"]), settings=Settings(simila
   `--parse-only`, and use the explicit markers above when in doubt.
 - Paraphrased claims ("we added a paragraph on wind") cannot be checked; such items are
   `not checkable`.
-- PDF text extraction depends on the PDF: running headers, footnotes or floats inside a quoted
-  passage can turn an exact match into `wording differs`. Scanned PDFs have no text.
+- PDF text extraction depends on the PDF. A table, figure or footnote that falls inside a quoted
+  passage other than at a page break (as described above), or a page break whose quote also
+  differs in wording, can turn a correct item into `wording differs` or even `missing`, because
+  the float's words are mixed into the passage. Giving the LaTeX source as well avoids this for
+  the text check. Scanned PDFs have no text.
+- Citation keys that carry no names or years (`ref12`) cannot catch a wrong author or year in a
+  quote checked against LaTeX source only; give the PDF as well. Conversely, a correct quote
+  that names co-authors missing from the key ("Smith and Jones (2020)" for `\citet{smith2020}`)
+  only passes when the PDF is given.
 - Page numbers are PDF page numbers (use `--page-offset` if the printed numbers differ). Line
   numbers are only checked on pages where a line-number column is found; lineno sometimes prints
   a paragraph's last number next to a float instead of the line, which then has no number. With
@@ -319,10 +346,13 @@ python -m pytest
 ```
 
 Most test PDFs are built on the fly with reportlab: manuscripts with and without lineno-style
-line numbers, two-column pages, hyphenation across lines and pages. `tests/data` also holds small
-two-column manuscripts compiled by pdflatex with lineno (plain and `\modulolinenumbers[5]`); their
-`.aux` files give the true line numbers of `\linelabel` marks, and the `.tex` files rebuild them. Letters that the tool
-misreads (with a description of their layout) are especially welcome as bug reports.
+line numbers, two-column pages, hyphenation across lines and pages, a quote across a page break
+with a footnote and a table. `tests/data` also holds manuscripts compiled by pdflatex with lineno:
+one column with numbers on the left or right, two columns at 10 and 11 pt, every fifth line
+numbered, with natbib citations, `\autoref`, a footnote, a numbered table and a repeated
+sentence. Their `.aux` files give the true line numbers of `\linelabel` marks, and the `.tex`
+files rebuild them. Letters that the tool misreads (with a description of their layout) are
+especially welcome as bug reports.
 
 ## License
 
