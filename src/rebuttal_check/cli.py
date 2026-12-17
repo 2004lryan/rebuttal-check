@@ -78,12 +78,16 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings(similarity=args.similarity, min_words=args.min_words,
                         page_offset=args.page_offset, line_tolerance=args.line_tolerance)
     results = check_items(items, revised, original, settings)
+    warnings = revised.warnings + ([f"original: {w}" for w in original.warnings] if original else [])
+    if args.output or args.format != "text":
+        for w in warnings:
+            print(f"rebuttal-check: warning: {w}", file=sys.stderr)
     if args.format == "json":
-        out = render_json(results, args.letter, args.revised, args.original)
+        out = render_json(results, args.letter, args.revised, args.original, warnings)
     elif args.format == "markdown":
-        out = render_markdown(results, args.letter, args.revised)
+        out = render_markdown(results, args.letter, args.revised, warnings)
     else:
-        out = render_text(results, args.letter, args.revised)
+        out = render_text(results, args.letter, args.revised, warnings)
     _write(out, args.output)
     failing = set(FAILING) | ({NOT_CHECKABLE} if args.strict else set())
     return 1 if any(r.status in failing for r in results) else 0

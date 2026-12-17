@@ -26,6 +26,10 @@ class Manuscript:
     files: tuple[str, ...] = ()
 
     @property
+    def warnings(self) -> list[str]:
+        return [w for st in (self.tex, self.pdf) if st is not None for w in st.warnings]
+
+    @property
     def text(self) -> Stream | None:
         """The stream used to decide whether text is present: the source if there is one."""
         return self.tex or self.pdf
@@ -50,7 +54,7 @@ def load_tex(paths: list[str]) -> Stream:
         path = Path(p)
         if not path.is_file():
             raise ManuscriptError(f"{p}: no such file")
-        src = read_tex(path)
+        src = read_tex(path, stream.warnings)
         if re.search(r"\\begin\s*\{document\}", src):
             src, _ = document_body(src)
         stream.add(latex_to_text(src))
@@ -80,7 +84,9 @@ def _segments(line) -> list[_Segment]:
     prev = None
     for ch in line:
         if isinstance(ch, LTChar):
-            if prev is not None and ch.x0 - prev.x1 > 0.8 * max(prev.size, ch.size, 1.0):
+            size = max(prev.size, ch.size, 1.0) if prev is not None else 0
+            # A wide gap, or a jump backwards (a margin number drawn over a line's end).
+            if prev is not None and (ch.x0 - prev.x1 > 0.8 * size or ch.x1 < prev.x0 + 0.1 * size):
                 segs.append(_Segment("".join(cur), *box))
                 cur, box = [], []
             if not box:
@@ -113,38 +119,131 @@ def _text_lines(obj):
 _NUMBER = re.compile(r"^\s*(\d{1,5})\s*$")
 
 
-def _line_number_columns(numbers: list[_Segment], body: list[_Segment]) -> list[list[_Segment]]:
-    """Find columns of printed line numbers (as made by lineno) on one page."""
+def _value(seg: _Segment) -> int:
+    return int(_NUMBER.match(seg.text).group(1))
+
+
+@dataclass
+class _Column:
+    """A column of printed line numbers, as made by the lineno package."""
+
+    members: list[_Segment]  # top to bottom
+    values: list[int]
+    x0: float
+    x1: float
+    side: str  # "left": the numbers stand left of their text; "right": right of it
+    step: int  # 1, or N for \modulolinenumbers[N]
+    pitch: float  # vertical distance of one text line
+
+    def number_at(self, seg: _Segment) -> int | None:
+        """The line number of a text segment at this height, or None when unsure."""
+        tol = 0.6 * max(seg.y1 - seg.y0, 1.0)
+        best = None
+        for m, v in zip(self.members, self.values):
+            dy = abs(m.ymid - seg.ymid)
+            if dy <= tol and (best is None or dy < best[0]):
+                best = (dy, v)
+        if best:
+            return best[1]
+        if self.step == 1:
+            return None
+        # Numbers every N lines: count lines between two printed numbers, but only where
+        # their distance is exactly N lines (no heading, float or display in between).
+        for (a, va), (b, vb) in zip(zip(self.members, self.values), zip(self.members[1:], self.values[1:])):
+            if not (b.ymid < seg.ymid < a.ymid) or vb - va != self.step:
+                continue
+            if abs((a.ymid - b.ymid) - self.step * self.pitch) > 0.1 * self.pitch:
+                return None
+            pos = (a.ymid - seg.ymid) / self.pitch
+            n = round(pos)
+            return va + n if abs(pos - n) <= 0.25 else None
+        return None
+
+
+def _bins(numbers: list[_Segment], key) -> list[list[_Segment]]:
     groups: dict[int, list[_Segment]] = {}
     for seg in numbers:
-        groups.setdefault(round(seg.x1 / 4), []).append(seg)
-    # Merge neighbouring bins (a number can straddle a bin boundary).
-    keys = sorted(groups)
+        groups.setdefault(round(key(seg) / 3), []).append(seg)
     merged: list[list[_Segment]] = []
     last = None
-    for k in keys:
+    for k in sorted(groups):
         if last is not None and k - last <= 1:
             merged[-1].extend(groups[k])
         else:
             merged.append(list(groups[k]))
         last = k
-    columns = []
-    for col in merged:
-        if len(col) < 3:
-            continue
-        col.sort(key=lambda s: -s.ymid)
-        values = [int(_NUMBER.match(s.text).group(1)) for s in col]
-        steps = [b - a for a, b in zip(values, values[1:])]
-        if sum(1 for d in steps if d == 1) < 0.8 * len(steps):
-            continue
-        x0 = min(s.x0 for s in col)
-        x1 = max(s.x1 for s in col)
-        # A margin or a gutter: no text of the page overlaps the column of numbers
-        # (this rules out section numbers and numbered table columns).
-        if any(b.x0 < x1 - 0.5 and b.x1 > x0 + 0.5 for b in body):
-            continue
-        columns.append(col)
+    return merged
+
+
+def _median(xs: list[float]) -> float:
+    xs = sorted(xs)
+    return xs[(len(xs) - 1) // 2] if xs else 0.0
+
+
+def _line_number_columns(numbers: list[_Segment], body: list[_Segment]) -> list[_Column]:
+    """Find columns of printed line numbers on one page.
+
+    A column is accepted when its numbers count up by a constant step from top to bottom,
+    are about one line (or one step of lines) apart, mostly stand right beside a text line,
+    and no text line runs across the column near it. Section numbers and numbered table
+    columns fail these tests.
+    """
+    if not body:
+        return []
+    height = _median([b.y1 - b.y0 for b in body]) or 10.0
+    columns: list[_Column] = []
+    used: set[int] = set()
+    for key in (lambda s: s.x1, lambda s: s.x0):  # right-aligned, then left-aligned numbers
+        for col in _bins([n for n in numbers if id(n) not in used], key):
+            if len(col) < 3:
+                continue
+            col.sort(key=lambda s: -s.ymid)
+            values = [_value(s) for s in col]
+            steps = [b - a for a, b in zip(values, values[1:])]
+            step = max(set(steps), key=steps.count)
+            if step < 1 or step > 20 or steps.count(step) < 0.8 * len(steps):
+                continue
+            pitches = [(a.ymid - b.ymid) / step for a, b, d in zip(col, col[1:], steps) if d == step]
+            pitch = _median(pitches)
+            if not 0.8 * height <= pitch <= 2.5 * height:
+                continue
+            x0 = min(s.x0 for s in col)
+            x1 = max(s.x1 for s in col)
+            top = col[0].ymid + 2 * pitch
+            bottom = col[-1].ymid - 2 * pitch
+            if any(b.x0 < x0 - 2 and b.x1 > x1 + 2 and bottom <= b.ymid <= top for b in body):
+                continue
+            left = right = 0
+            for n in col:
+                tol = 0.6 * max(n.y1 - n.y0, height)
+                same = [b for b in body if abs(b.ymid - n.ymid) <= tol]
+                if any(-1 <= b.x0 - n.x1 <= 40 for b in same):
+                    left += 1
+                if any(-1 <= n.x0 - b.x1 <= 40 for b in same):
+                    right += 1
+            side = "left" if left >= right else "right"
+            if max(left, right) < 0.6 * len(col):
+                continue
+            columns.append(_Column(col, values, x0, x1, side, step, pitch))
+            used.update(id(s) for s in col)
     return columns
+
+
+def _line_number(seg: _Segment, columns: list[_Column]) -> int | None:
+    """Number of the text line ``seg`` belongs to: from the nearest column on the side its
+    numbers are printed (left of the text, or right of it), or None when unsure."""
+    lefts = [c for c in columns if c.side == "left" and seg.x0 >= c.x1 - 1]
+    rights = [c for c in columns if c.side == "right" and seg.x1 <= c.x0 + 1]
+    candidates = []
+    if lefts:
+        c = max(lefts, key=lambda c: c.x1)
+        candidates.append((seg.x0 - c.x1, c))
+    if rights:
+        c = min(rights, key=lambda c: c.x0)
+        candidates.append((c.x0 - seg.x1, c))
+    found = [(dist, c.number_at(seg)) for dist, c in candidates]
+    found = [(dist, v) for dist, v in found if v is not None]
+    return min(found)[1] if found else None
 
 
 def load_pdf(path: str) -> Stream:
@@ -175,25 +274,24 @@ def load_pdf(path: str) -> Stream:
         columns = _line_number_columns(numbers, [s for s, _ in ordered if not _NUMBER.match(s.text)])
         if columns:
             stream.pages_with_line_numbers.add(page_no)
-        marks = [(s, int(_NUMBER.match(s.text).group(1))) for col in columns for s in col]
-        in_columns = {id(s) for s, _ in marks}
+        in_columns = {id(m) for c in columns for m in c.members}
         # Body text: everything except line numbers and numbers alone on a line (page numbers).
         body = [s for s, alone in ordered if id(s) not in in_columns and not alone]
-        for seg in body:
-            line_no = None
-            if marks:
-                height = max(seg.y1 - seg.y0, 1.0)
-                best = None
-                for mark, value in marks:
-                    dy = abs(mark.ymid - seg.ymid)
-                    if dy > 0.6 * height:
-                        continue
-                    dx = seg.x0 - mark.x1 if mark.x1 <= seg.x0 + 1 else mark.x0 - seg.x1
-                    key = (round(dy, 1), abs(dx))
-                    if best is None or key < best[0]:
-                        best = (key, value)
-                if best:
-                    line_no = best[1]
+        numbered = [(seg, _line_number(seg, columns) if columns else None) for seg in body]
+        if columns:
+            # The printed numbers give the reading order; a piece of a line that the PDF
+            # reader put elsewhere moves back to its line. Unnumbered text stays after the
+            # numbered line it followed.
+            keys = []
+            last = -1
+            for k, (seg, n) in enumerate(numbered):
+                if n is not None:
+                    last = n
+                    keys.append((n, 0, seg.x0, k))
+                else:
+                    keys.append((last, 1, 0.0, k))
+            numbered = [numbered[k[3]] for k in sorted(keys)]
+        for seg, line_no in numbered:
             text = seg.text.strip()
             if pending_hyphen and stream.tokens and text[:1].islower():
                 # Join a word hyphenated across the line break: "compar-" + "ison".

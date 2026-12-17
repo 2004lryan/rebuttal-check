@@ -274,22 +274,51 @@ def _convert(s: str, ph: str, keep_math: bool = False) -> str:
     return "".join(out)
 
 
-_INPUT = re.compile(r"\\(input|include|subfile)\s*\{([^{}]+)\}")
+_INPUT = re.compile(
+    r"\\(?P<cmd>input|include|subfile)\s*\{(?P<name>[^{}]+)\}"
+    r"|\\(?P<icmd>import|subimport|inputfrom|includefrom|subinputfrom|subincludefrom)\*?"
+    r"\s*\{(?P<dir>[^{}]*)\}\s*\{(?P<iname>[^{}]+)\}"
+    r"|\\input\s+(?P<bare>[\w./\-]+)")
 
 
-def read_tex(path: str | Path, _depth: int = 0) -> str:
-    """Read a .tex file, strip comments and splice in ``\\input`` / ``\\include`` files."""
+def read_tex(path: str | Path, warnings: list[str] | None = None, *, _root: Path | None = None,
+             _base: Path | None = None, _depth: int = 0) -> str:
+    """Read a .tex file, strip comments and splice in the files it includes.
+
+    Follows ``\\input``, ``\\include``, ``\\subfile`` and the import package's ``\\import``
+    and ``\\subimport``. Files that cannot be found are left out and reported in ``warnings``.
+    """
     path = Path(path)
+    root = _root or path.parent
+    base = _base or root
     src = strip_comments(path.read_text(encoding="utf-8", errors="replace"))
     if _depth > 20:
         return src
+    begin = re.search(r"\\begin\s*\{document\}", src)
+    body_start = begin.start() if begin else 0
 
     def splice(m: re.Match) -> str:
-        name = m.group(2).strip()
-        for cand in (path.parent / name, path.parent / (name + ".tex")):
-            if cand.is_file():
-                return "\n" + read_tex(cand, _depth + 1) + "\n"
-        return m.group(0)
+        if m.group("icmd"):
+            directory, name = m.group("dir").strip(), m.group("iname").strip()
+            if m.group("icmd").startswith("sub"):
+                dirs = [path.parent / directory]
+            else:
+                dirs = [Path(directory)] if Path(directory).is_absolute() else [root / directory, path.parent / directory]
+        else:
+            name = (m.group("name") or m.group("bare")).strip()
+            directory = ""
+            dirs = [base, path.parent, root]
+        for d in dirs:
+            for cand in (d / name, d / (name + ".tex")):
+                if cand.is_file():
+                    new_base = cand.parent if m.group("icmd") else base
+                    return "\n" + read_tex(cand, warnings, _root=root, _base=new_base, _depth=_depth + 1) + "\n"
+        if m.start() < body_start:  # a preamble file such as glyphtounicode from the TeX installation
+            return m.group(0)
+        if warnings is not None:
+            shown = f"{directory}{name}" if directory else name
+            warnings.append(f"{path}: cannot find included file {shown!r}; its text is not checked")
+        return " "
 
     return _INPUT.sub(splice, src)
 

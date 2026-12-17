@@ -59,6 +59,7 @@ class Stream:
     lines: list[int | None] = field(default_factory=list)
     page_count: int = 0
     pages_with_line_numbers: set[int] = field(default_factory=set)
+    warnings: list[str] = field(default_factory=list)
     _joined: str | None = None
     _offsets: list[int] | None = None
 

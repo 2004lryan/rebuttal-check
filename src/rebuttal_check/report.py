@@ -40,8 +40,11 @@ def _lines_for(r: ItemResult) -> list[str]:
     return out
 
 
-def render_text(results: list[ItemResult], letter: str, revised: list[str]) -> str:
-    lines = [_headline(results, letter, revised), ""]
+def render_text(results: list[ItemResult], letter: str, revised: list[str],
+                warnings: list[str] | None = None) -> str:
+    lines = [_headline(results, letter, revised)]
+    lines += [f"warning: {w}" for w in warnings or []]
+    lines.append("")
     for r in results:
         status = r.status if r.status in (OK, NOT_CHECKABLE) else r.status.upper()
         lines.append(f"{status:<{_WIDTH}}{r.item.label}  (letter line {r.item.line})")
@@ -58,9 +61,13 @@ def _md_escape(s: str) -> str:
     return s.replace("|", "\\|").replace("\n", " ")
 
 
-def render_markdown(results: list[ItemResult], letter: str, revised: list[str]) -> str:
-    out = [f"**{_md_escape(_headline(results, letter, revised))}**", "",
-           "| # | Item | Letter line | Status | Details |", "|---|---|---|---|---|"]
+def render_markdown(results: list[ItemResult], letter: str, revised: list[str],
+                    warnings: list[str] | None = None) -> str:
+    out = [f"**{_md_escape(_headline(results, letter, revised))}**", ""]
+    out += [f"- warning: {_md_escape(w)}" for w in warnings or []]
+    if warnings:
+        out.append("")
+    out += ["| # | Item | Letter line | Status | Details |", "|---|---|---|---|---|"]
     for k, r in enumerate(results, 1):
         details = "<br>".join(_md_escape(d.strip()) for d in _lines_for(r))
         status = r.status if r.status in (OK, NOT_CHECKABLE) else f"**{r.status}**"
@@ -68,7 +75,8 @@ def render_markdown(results: list[ItemResult], letter: str, revised: list[str]) 
     return "\n".join(out) + "\n"
 
 
-def render_json(results: list[ItemResult], letter: str, revised: list[str], original: list[str]) -> str:
+def render_json(results: list[ItemResult], letter: str, revised: list[str], original: list[str],
+                warnings: list[str] | None = None) -> str:
     data = {"letter": letter, "revised": revised, "original": original, "summary": summary(results),
-            "items": [r.to_dict() for r in results]}
+            "warnings": warnings or [], "items": [r.to_dict() for r in results]}
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
