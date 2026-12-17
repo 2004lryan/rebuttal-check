@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import bisect
 import re
 import unicodedata
 from collections import Counter
@@ -11,10 +10,18 @@ from difflib import SequenceMatcher
 
 #: Stands for math, a citation or a cross-reference inside a quoted passage. When matching,
 #: it may stand for up to eight words of the manuscript.
-PLACEHOLDER = ""
+PLACEHOLDER = "\ue000"
+#: In a LaTeX source: where a citation or cross-reference was. It may stand for a few words of a
+#: quote that look like a printed reference ("Smith et al. 2020", "Figure 3", "Section 2.1").
+REF_MARK = "\ue001"
+#: In a LaTeX source: where inline math was. It may stand for a few short words of a quote.
+MATH_MARK = "\ue002"
+_MARKS = (PLACEHOLDER, REF_MARK, MATH_MARK)
+_MARK_DISPLAY = {PLACEHOLDER: "\u2026", REF_MARK: "[ref]", MATH_MARK: "[math]"}
 
-_TOKEN = re.compile(r"\w+|" + PLACEHOLDER)
-_NUM_CITE = re.compile(r"\[\s*\d+(?:\s*[,;–—-]\s*\d+)*\s*\]")
+_MARK_END = "\ue003"
+_TOKEN = re.compile(REF_MARK + "[^" + _MARK_END + "]*" + _MARK_END + r"|\w+|[" + "".join(_MARKS) + "]")
+_NUM_CITE = re.compile(r"\[\s*\d+(?:\s*[,;\u2013\u2014-]\s*\d+)*\s*\]")
 
 
 def fold(s: str) -> str:
@@ -34,9 +41,12 @@ def words(text: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for m in _TOKEN.finditer(text):
         raw = m.group(0)
-        if raw == PLACEHOLDER:
-            if not out or out[-1][0] != PLACEHOLDER:
-                out.append((PLACEHOLDER, "…"))
+        if raw.startswith(REF_MARK) and raw.endswith(_MARK_END):
+            out.append((REF_MARK, "[" + raw[1:-1] + "]"))  # "[cite:smith2020]" or "[ref:fig:map]"
+            continue
+        if raw in _MARKS:
+            if not out or out[-1][0] != raw:
+                out.append((raw, _MARK_DISPLAY[raw]))
             continue
         for part in _TOKEN.findall(fold(raw)):
             out.append((part, raw))
@@ -60,8 +70,7 @@ class Stream:
     page_count: int = 0
     pages_with_line_numbers: set[int] = field(default_factory=set)
     warnings: list[str] = field(default_factory=list)
-    _joined: str | None = None
-    _offsets: list[int] | None = None
+    _index: dict[str, list[int]] | None = None
 
     def add(self, text: str, page: int | None = None, line: int | None = None) -> None:
         for norm, raw in words(text):
@@ -71,25 +80,15 @@ class Stream:
             self.display.append(raw)
             self.pages.append(page)
             self.lines.append(line)
-        self._joined = None
+        self._index = None
 
-    def joined(self) -> str:
-        if self._joined is None:
-            offsets = []
-            pos = 1
-            for t in self.tokens:
-                offsets.append(pos)
-                pos += len(t) + 1
-            self._offsets = offsets
-            self._joined = " " + " ".join(self.tokens) + " "
-        return self._joined
-
-    def span_from_match(self, start: int, end: int) -> tuple[int, int]:
-        self.joined()
-        assert self._offsets is not None
-        a = bisect.bisect_left(self._offsets, start + 1)
-        b = bisect.bisect_left(self._offsets, end)
-        return a, b
+    def positions(self, token: str) -> list[int]:
+        if self._index is None:
+            index: dict[str, list[int]] = {}
+            for k, t in enumerate(self.tokens):
+                index.setdefault(t, []).append(k)
+            self._index = index
+        return self._index.get(token, [])
 
     def snippet(self, a: int, b: int, limit: int = 40) -> str:
         words_ = self.display[a:b]
@@ -105,44 +104,135 @@ class Stream:
         return sorted({n for n in self.lines[a:b] if n is not None})
 
 
-def _pattern(qtokens: list[str], optional_digits: bool, loose_joins: bool = False) -> re.Pattern | None:
-    q = list(qtokens)
-    while q and q[0] == PLACEHOLDER:
+_REF_WORDS = {"et", "al", "and", "figure", "figures", "fig", "figs", "table", "tables", "tab", "section",
+              "sections", "sec", "secs", "eq", "eqs", "equation", "equations", "appendix", "chapter", "ch",
+              "algorithm", "alg", "lemma", "theorem", "thm", "proposition", "corollary", "definition",
+              "line", "lines", "page", "pages", "pp", "p", "see", "also", "e", "g", "cf", "supplementary",
+              "suppl", "panel", "box", "listing", "footnote", "part", "step", "s"}
+_PAGE_SKIP = 150  # words a quote may skip at a page break (footnotes, header, floats)
+
+
+_YEAR = re.compile(r"\d{4}[a-z]?")
+_REF_NUMBER = re.compile(r"[a-z]?\d+[a-z]?")
+_GENERIC_KEY_WORDS = {"ref", "refs", "cite", "bib", "key", "paper", "article", "fig", "tab", "sec", "eq"}
+
+
+def _ref_like(norm: str, raw: str, mark: str = "[ref:]") -> bool:
+    """A quote word that a citation or cross-reference ``mark`` may have printed.
+
+    Cross-references print words such as "Figure", "Section" and numbers. Citations print
+    author names, "et al." and years; a name or year must appear in the citation key when the
+    keys contain names and years, so "Jones et al. (2021)" does not pass for ``\\citet{smith2020}``.
+    """
+    if norm in _REF_WORDS or len(norm) == 1 or _REF_NUMBER.fullmatch(norm):
+        if not mark.startswith("[cite:") or not _YEAR.fullmatch(norm):
+            return True
+    if not mark.startswith("[cite:"):
+        return False
+    keys = mark[6:-1].lower()
+    if _YEAR.fullmatch(norm):
+        return not re.search(r"\d{4}", keys) or norm[:4] in keys
+    if raw[:1].isupper() and len(norm) > 1:
+        informative = any(w not in _GENERIC_KEY_WORDS for w in re.findall(r"[a-z]{3,}", keys))
+        return not informative or norm in keys
+    return False
+
+
+def _math_like(norm: str, raw: str) -> bool:
+    return len(norm) <= 4 or norm.isdigit() or not norm.isascii()
+
+
+def _strip_ph(q: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    q = list(q)
+    while q and q[0][0] == PLACEHOLDER:
         q.pop(0)
-    while q and q[-1] == PLACEHOLDER:
+    while q and q[-1][0] == PLACEHOLDER:
         q.pop()
-    required = [t for t in q if t != PLACEHOLDER and not (optional_digits and t.isdigit())]
-    if not required:
-        optional_digits = False
-    parts = []
-    for k, t in enumerate(q):
-        sep = " ?" if loose_joins and k else " "
-        if t == PLACEHOLDER:
-            parts.append(r"(?: \S+){0,8}")
-        elif optional_digits and t.isdigit():
-            parts.append("(?:" + sep + re.escape(t) + ")?")
-        else:
-            parts.append(sep + re.escape(t))
-    if not parts:
-        return None
-    return re.compile("".join(parts) + "(?= )")
+    return q
 
 
-def find_exact(stream: Stream, qtokens: list[str]) -> list[tuple[int, int]]:
+def _match_from(stream: Stream, q: list[tuple[str, str]], start: int) -> int | None:
+    """End of a match of ``q`` that begins at manuscript word ``start``, or None.
+
+    The quote's PLACEHOLDER may stand for up to eight manuscript words; a source's REF_MARK and
+    MATH_MARK for up to eight reference-like or short quote words. In a PDF, a quote may skip up
+    to 150 words where a page break falls (footnotes, running header, a float at the top of the
+    next page), and two quote words may be one PDF word ("intra-" "urban").
+    """
+    toks = stream.tokens
+    n_m, n_q = len(toks), len(q)
+    pdf = stream.kind == "pdf"
+    stack = [(start, 0, False)]
+    seen: set[tuple[int, int, bool]] = set()
+    while stack:
+        state = stack.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        i, j, skipped = state
+        if j == n_q:
+            return i
+        qn, qr = q[j]
+        if qn == PLACEHOLDER:
+            for t in range(min(8, n_m - i), -1, -1):
+                stack.append((i + t, j + 1, skipped))
+            continue
+        if i >= n_m:
+            continue
+        m = toks[i]
+        if m == REF_MARK or m == MATH_MARK:
+            disp = stream.display[i]
+            stack.append((i + 1, j, skipped))
+            t = 0
+            while t < 8 and j + t < n_q and q[j + t][0] != PLACEHOLDER and (
+                    _ref_like(*q[j + t], disp) if m == REF_MARK else _math_like(*q[j + t])):
+                t += 1
+                stack.append((i + 1, j + t, skipped))
+            continue
+        if pdf and j + 1 < n_q and m.startswith(qn) and m != qn:
+            joined, k = qn, j
+            while k + 1 < n_q and len(joined) < len(m) and m.startswith(joined + q[k + 1][0]):
+                k += 1
+                joined += q[k][0]
+            if joined == m:
+                stack.append((i + 1, k + 1, skipped))
+        if m == qn:
+            stack.append((i + 1, j + 1, skipped))
+        elif pdf and j >= 3 and not skipped and i > 0:
+            # At the foot of a page (after at least three matching words), skip a block of words
+            # across the page break -- footnotes, running header, a float at the top of the next
+            # page -- and resume where the quote continues.
+            page = stream.pages[i - 1]
+            near_end = i + 60 >= n_m or stream.pages[min(i + 60, n_m - 1)] != page
+            if near_end:
+                for k in stream.positions(qn):
+                    if i < k <= i + _PAGE_SKIP and stream.pages[k] != page:
+                        stack.append((k, j, True))
+    return None
+
+
+def find_exact(stream: Stream, qwords: list[tuple[str, str]] | list[str]) -> list[tuple[int, int]]:
     """All places where the quote occurs word for word (after normalisation).
 
-    In a LaTeX source, numbers in the quote may be missing from the manuscript, because
-    ``\\ref`` and ``\\cite`` are dropped from the source but printed as numbers. In a PDF,
-    two words of the quote may be one word of the manuscript, because a compound such as
-    "intra-urban" that is broken across lines cannot be told from a hyphenated word.
+    ``qwords`` are (normalised, as written) pairs from :func:`words`, or normalised words only.
+    Non-overlapping matches are returned as (first word, end) index pairs.
     """
-    pat = _pattern(qtokens, optional_digits=stream.kind == "tex", loose_joins=stream.kind == "pdf")
-    if pat is None:
+    q = _strip_ph([w if isinstance(w, tuple) else (w, w) for w in qwords])
+    q = [w for w in q if w[0] not in (REF_MARK, MATH_MARK)]
+    if not q:
         return []
-    hits = []
-    for m in pat.finditer(stream.joined()):
-        a, b = stream.span_from_match(m.start(), m.end())
-        if b > a:
+    first = q[0][0]
+    if first == PLACEHOLDER:
+        return []
+    starts = set(stream.positions(first)) | set(stream.positions(REF_MARK)) | set(stream.positions(MATH_MARK))
+    if stream.kind == "pdf":
+        starts |= {k for k, t in enumerate(stream.tokens) if len(t) > len(first) and t.startswith(first)}
+    hits: list[tuple[int, int]] = []
+    for a in sorted(starts):
+        if hits and a < hits[-1][1]:
+            continue
+        b = _match_from(stream, q, a)
+        if b is not None and b > a:
             hits.append((a, b))
     return hits
 

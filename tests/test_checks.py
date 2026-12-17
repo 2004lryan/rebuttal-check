@@ -280,7 +280,9 @@ def test_two_column_line_numbers(tmp_path):
     for k, (a, b) in enumerate(zip(left, right)):
         y = 700 - 14 * k
         c.setFont("Helvetica", 9)
+        # Justified columns: the left column's lines end at the gutter.
         c.drawString(72, y, a)
+        c.drawRightString(302, y, "filler words to the gutter")
         c.drawString(320, y, b)
         c.setFont("Helvetica", 6)
         c.drawRightString(62, y, str(k + 1))
@@ -289,7 +291,7 @@ def test_two_column_line_numbers(tmp_path):
     stream = load_pdf(str(path))
     assert stream.pages_with_line_numbers == {1}
     joined = " ".join(f"{t}@{n}" for t, n in zip(stream.tokens, stream.lines))
-    assert "left@1 column@1 line@1 1@1" in joined
+    assert "left@1 column@1 line@1 1@1 of@1 the@1 text@1 filler@1" in joined
     assert "right@11 column@11 line@11 3@11" in joined
 
 
@@ -351,3 +353,70 @@ def test_import_subimport_and_missing_inputs(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "tables/missing" in captured.err
     assert "tables/missing" in json.loads(captured.out)["warnings"][0]
+
+
+def test_cref_and_autoref_in_source_only(tmp_path):
+    tex = tmp_path / "paper.tex"
+    tex.write_text(r"""\begin{document}
+The stations are listed in \cref{tab:a} and \Cref{fig:b}; the model is \autoref{eq:m}, as in
+\citet[p.~3]{smith2020} and \citep{lee2019,kim2018}.
+\end{document}
+""", encoding="utf-8")
+    letter = ('### Comment 1\n> C.\n\nResponse: It now reads "The stations are listed in Table 2 and Figure 3; '
+              'the model is Equation (1), as in Smith et al. (2020, p. 3) and (Lee, 2019; Kim, 2018)."\n\n'
+              '### Comment 2\n> C.\n\nResponse: It now reads "The stations are listed in Table 2 and Figure 3; '
+              'the model is Equation (1), as in Brown et al. (2020, p. 3)."\n')
+    ok, wrong = check_items(parse_letter(letter, "markdown"), load([str(tex)]))
+    assert ok.status == OK
+    assert wrong.status in (WORDING, MISSING)
+
+
+def _float_after_page_break(path, second_page_sentence):
+    from reportlab.pdfgen import canvas
+
+    c = canvas.Canvas(str(path))
+    c.setFont("Helvetica", 10)
+    y = 720
+    for k in range(40):
+        c.drawString(72, y, f"Filler line {k} with ordinary words about stations and canopy cover in the city.")
+        y -= 14
+    c.drawString(72, y, "The robustness check excluded the five stations that are closest to")
+    c.setFont("Helvetica", 7)
+    c.drawString(72, 60, "1 The river stations were moved in 2023 after flooding.")
+    c.showPage()
+    c.setFont("Helvetica-Bold", 9)
+    c.drawString(200, 740, "Table 2: Station ranking by excess temperature.")
+    c.setFont("Helvetica", 9)
+    for r in range(1, 7):
+        c.drawString(200, 725 - 12 * r, f"{r}    station {r}    {r * 0.1:.1f} degrees")
+    c.setFont("Helvetica", 10)
+    c.drawString(72, 620, second_page_sentence)
+    c.save()
+    return path
+
+
+def test_quote_across_a_page_break_with_footnote_and_float(tmp_path):
+    pdf = _float_after_page_break(tmp_path / "f.pdf", "the river, and the estimated effect changed by "
+                                                      "less than a tenth of a degree.")
+    letter = ('### Comment 1\n> C.\n\nResponse: It now reads (pp. 1-2): "The robustness check excluded the five '
+              'stations that are closest to the river, and the estimated effect changed by less than a tenth of '
+              'a degree."\n')
+    (res,) = check_items(parse_letter(letter, "markdown"), load([str(pdf)]))
+    assert res.status == OK
+    # With a wording difference as well, the float makes the closest passage hard to find.
+    pdf2 = _float_after_page_break(tmp_path / "g.pdf", "the river, and the effect changed by less than "
+                                                       "a tenth of a degree.")
+    (res2,) = check_items(parse_letter(letter, "markdown"), load([str(pdf2)]))
+    assert res2.status in (WORDING, MISSING)
+
+
+def test_repeated_sentence_judged_at_the_cited_occurrence(tmp_path):
+    from fixtures import make_pdf
+
+    sentence = "The same sentence about rooftop stations appears twice in this manuscript."
+    pdf = make_pdf(tmp_path / "d.pdf", [["Intro", sentence], ["Other", "Some text here.", sentence]])
+    for page in (1, 2):
+        letter = f'### Comment 1\n> C.\n\nResponse: It now reads (page {page}): "{sentence}"\n'
+        (res,) = check_items(parse_letter(letter, "markdown"), load([str(pdf)]))
+        assert res.status == OK
+        assert res.findings[0].pages == [page]

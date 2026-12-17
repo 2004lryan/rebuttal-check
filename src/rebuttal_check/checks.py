@@ -124,6 +124,10 @@ def _overlaps(found: list[int], ranges: list[tuple[int, int]], tol: int = 0) -> 
     return any(a - tol <= hi and lo <= b + tol for a, b in ranges)
 
 
+def _qwords(q: Quote) -> list[tuple[str, str]]:
+    return words(q.match_text)
+
+
 def _qtokens(q: Quote) -> list[str]:
     return [t for t, _ in words(q.match_text)]
 
@@ -132,15 +136,32 @@ def _qdisplay(q: Quote) -> list[str]:
     return [d for _, d in words(q.match_text)]
 
 
-def _locate(stream: Stream, qt: list[str], settings: Settings, cited_pages: list[tuple[int, int]]):
+def _pick(stream: Stream, hits: list[tuple[int, int]], pages: list[tuple[int, int]],
+          lines: list[tuple[int, int]], tol: int) -> tuple[int, int]:
+    """Of several occurrences, the one that agrees with the cited page and lines, else the nearest."""
+    def key(hit: tuple[int, int]):
+        a, b = hit
+        pg, ln = stream.pages_of(a, b), stream.lines_of(a, b)
+        page_ok = not pages or _overlaps(pg, pages)
+        line_ok = not lines or _overlaps(ln, lines, tol)
+        dist = 0
+        if pages and pg:
+            dist += 10000 * min(abs(p - x) for p in pg for r in pages for x in r)
+        if lines and ln:
+            dist += min(abs(n - x) for n in ln for r in lines for x in r)
+        return (not (page_ok and line_ok), not page_ok, dist, a)
+
+    return min(hits, key=key)
+
+
+def _locate(stream: Stream, qw: list[tuple[str, str]], settings: Settings,
+            pages: list[tuple[int, int]], lines: list[tuple[int, int]] | None = None):
     """Where the quote is in ``stream``: (start, end, similarity) or None."""
-    hits = find_exact(stream, qt)
+    hits = find_exact(stream, qw)
     if hits:
-        for a, b in hits:
-            if cited_pages and _overlaps(stream.pages_of(a, b), cited_pages):
-                return a, b, 1.0
-        a, b = hits[0]
+        a, b = _pick(stream, hits, pages, lines or [], settings.line_tolerance)
         return a, b, 1.0
+    qt = [t for t, _ in qw]
     fz = find_closest(stream, qt)
     if fz and fz.score >= settings.similarity:
         return fz.start, fz.end, fz.score
@@ -173,7 +194,7 @@ def _check_item(item: Item, revised: Manuscript, original: Manuscript | None, se
         secs = ", ".join(r.text for r in item.refs if r.kind == "section")
         res.notes.append(f"section references are not checked ({secs})")
 
-    new_spans: list[tuple[int, int]] = []
+    new_spans: dict[str, list[tuple[int, int]]] = {"tex": [], "pdf": []}
     for i, q in enumerate(item.quotes):
         if q.role != "new":
             continue
@@ -186,8 +207,9 @@ def _check_item(item: Item, revised: Manuscript, original: Manuscript | None, se
 
 
 def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscript,
-               original: Manuscript | None, settings: Settings, new_spans: list[tuple[int, int]]) -> None:
-    qt = _qtokens(q)
+               original: Manuscript | None, settings: Settings, new_spans: dict[str, list[tuple[int, int]]]) -> None:
+    qw = _qwords(q)
+    qt = [t for t, _ in qw]
     nwords = sum(1 for t in qt if t != PLACEHOLDER)
     pv = _preview(q.text)
     if nwords < settings.min_words:
@@ -198,15 +220,24 @@ def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscrip
     if stream is None:
         return
     res.checked = True
-    hits = find_exact(stream, qt)
-    located = None
+    refs = q.refs or item.refs
+    pages = _ranges(refs, "page", settings.page_offset)
+    lines = _ranges(refs, "line")
+    hits = find_exact(stream, qw)
+    pdf = revised.pdf
+    pdf_hits = find_exact(pdf, qw) if pdf is not None and pdf is not stream else []
     if hits:
-        new_spans.extend(hits)
+        new_spans[stream.kind].extend(hits)
+        new_spans["pdf"].extend(pdf_hits)
         finding = Finding(OK, f'new text found: "{pv}"', i)
+    elif pdf_hits:
+        # Not word for word in the source (e.g. a reference printed differently), but in the PDF.
+        new_spans["pdf"].extend(pdf_hits)
+        finding = Finding(OK, f'new text found in the PDF: "{pv}"', i)
     else:
         fz: Fuzzy | None = find_closest(stream, qt)
         if fz and fz.score >= settings.similarity:
-            new_spans.append((fz.start, fz.end))
+            new_spans[stream.kind].append((fz.start, fz.end))
             finding = Finding(WORDING, f'new text "{pv}" is not in the manuscript word for word '
                               f"(similarity {fz.score:.2f})", i, closest=stream.snippet(fz.start, fz.end),
                               similarity=fz.score,
@@ -219,25 +250,21 @@ def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscrip
             res.findings.append(finding)
             return
     if stream.kind == "pdf":
-        a, b = (hits[0] if hits else (new_spans[-1]))
+        a, b = _pick(stream, hits, pages, lines, settings.line_tolerance) if hits else new_spans["pdf"][-1]
         finding.pages = stream.pages_of(a, b)
         finding.lines = stream.lines_of(a, b)
     res.findings.append(finding)
 
-    if original is not None and original.text is not None and find_exact(original.text, qt):
+    if original is not None and original.text is not None and find_exact(original.text, qw):
         res.notes.append(f'new text "{_preview(q.text, 6)}" was already in the original manuscript')
 
     # Page and line references.
-    refs = q.refs or item.refs
-    pages = _ranges(refs, "page", settings.page_offset)
-    lines = _ranges(refs, "line")
     if not pages and not lines:
         return
-    pdf = revised.pdf
     if pdf is None:
         res.notes.append("page and line references not checked: no PDF of the revised manuscript given")
         return
-    located = _locate(pdf, qt, settings, pages)
+    located = _locate(pdf, qw, settings, pages, lines)
     if located is None:
         res.notes.append(f'new text "{_preview(q.text, 6)}" was not found in the PDF, so its page was not '
                          "checked (is the PDF up to date?)")
@@ -253,9 +280,12 @@ def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscrip
         return
     if lines:
         numbered = [p for p in found_pages if p in pdf.pages_with_line_numbers]
-        if not numbered or not found_lines:
+        if not numbered:
             res.notes.append(f"line reference not checked: no line numbers found in the PDF on "
                              f"{_fmt_pages(found_pages)}")
+        elif not found_lines:
+            res.notes.append(f"line reference not checked: {_fmt_pages(found_pages)} has line numbers, "
+                             "but none could be matched to this text")
         elif not _overlaps(found_lines, lines, settings.line_tolerance):
             res.findings.append(Finding(WRONG_PAGE, f"cited {cited}, but the new text is at "
                                         f"{_fmt_lines(found_lines)} ({_fmt_pages(found_pages)})", i,
@@ -266,35 +296,39 @@ def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscrip
 
 
 def _check_old(i: int, q: Quote, res: ItemResult, revised: Manuscript, original: Manuscript | None,
-               settings: Settings, new_spans: list[tuple[int, int]]) -> None:
-    qt = _qtokens(q)
+               settings: Settings, new_spans: dict[str, list[tuple[int, int]]]) -> None:
+    qw = _qwords(q)
+    qt = [t for t, _ in qw]
     nwords = sum(1 for t in qt if t != PLACEHOLDER)
     pv = _preview(q.text)
     if nwords < settings.min_words:
         res.findings.append(Finding(NOT_CHECKABLE, f'old text "{pv}" is too short to locate reliably '
                                     f"({nwords} word(s); minimum {settings.min_words})", i))
         return
-    stream = revised.text
-    if stream is None:
+    if revised.text is None:
         return
     res.checked = True
-    hits = [(a, b) for a, b in find_exact(stream, qt)
-            if not any(na <= a and b <= nb for na, nb in new_spans)]
-    if hits:
-        a, b = hits[0]
+
+    def remaining(stream: Stream) -> list[tuple[int, int]]:
+        spans = new_spans[stream.kind]
+        return [(a, b) for a, b in find_exact(stream, qw) if not any(na <= a and b <= nb for na, nb in spans)]
+
+    tex_hits = remaining(revised.tex) if revised.tex is not None else []
+    pdf_hits = remaining(revised.pdf) if revised.pdf is not None else []
+    if tex_hits or pdf_hits:
         where = ""
-        if stream.kind == "pdf":
-            where = f" on {_fmt_pages(stream.pages_of(a, b))}"
-        elif revised.pdf is not None:
-            loc = _locate(revised.pdf, qt, settings, [])
-            if loc:
-                where = f" on {_fmt_pages(revised.pdf.pages_of(loc[0], loc[1]))}"
+        pages: list[int] = []
+        if pdf_hits:
+            pages = revised.pdf.pages_of(*pdf_hits[0])
+            where = f" on {_fmt_pages(pages)}"
+        if revised.tex is not None and not tex_hits:
+            where += " of the PDF (not in the LaTeX source; is the PDF up to date?)"
         res.findings.append(Finding(OLD_PRESENT, f'old text is still in the manuscript{where}: "{pv}"', i,
-                                    pages=stream.pages_of(a, b) if stream.kind == "pdf" else []))
+                                    pages=pages))
         return
     msg = f'old text is gone: "{pv}"'
     if original is not None and original.text is not None:
-        if find_exact(original.text, qt):
+        if find_exact(original.text, qw):
             msg += " (it was in the original manuscript)"
         else:
             fz = find_closest(original.text, qt)

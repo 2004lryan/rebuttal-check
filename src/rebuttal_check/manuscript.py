@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .latex import document_body, latex_to_text, read_tex
-from .textnorm import Stream, words
+from .textnorm import MATH_MARK, REF_MARK, Stream, words
 
 PDF_SUFFIXES = {".pdf"}
 TEX_SUFFIXES = {".tex", ".ltx", ".latex"}
@@ -57,7 +57,7 @@ def load_tex(paths: list[str]) -> Stream:
         src = read_tex(path, stream.warnings)
         if re.search(r"\\begin\s*\{document\}", src):
             src, _ = document_body(src)
-        stream.add(latex_to_text(src))
+        stream.add(latex_to_text(src, ref_mark=REF_MARK, math_mark=MATH_MARK, footnotes_last=True))
     return stream
 
 
@@ -82,7 +82,14 @@ def _segments(line) -> list[_Segment]:
     cur: list[str] = []
     box: list[float] = []
     prev = None
+    chars = [ch for ch in line if isinstance(ch, LTChar)]
+    big = max((ch.size for ch in chars), default=0)
+    base = sorted(ch.y0 for ch in chars if ch.size >= 0.95 * big)
+    baseline = base[len(base) // 2] if base else 0
     for ch in line:
+        if isinstance(ch, LTChar) and ch.size <= 0.8 * big and ch.y0 > baseline + 0.2 * big \
+                and ch.get_text().isalnum() and len(chars) > 3:
+            continue  # a superscript: footnote mark or citation number
         if isinstance(ch, LTChar):
             size = max(prev.size, ch.size, 1.0) if prev is not None else 0
             # A wide gap, or a jump backwards (a margin number drawn over a line's end).
@@ -180,13 +187,17 @@ def _median(xs: list[float]) -> float:
     return xs[(len(xs) - 1) // 2] if xs else 0.0
 
 
-def _line_number_columns(numbers: list[_Segment], body: list[_Segment]) -> list[_Column]:
+def _line_number_columns(numbers: list[_Segment], body: list[_Segment],
+                         block: tuple[float, float] | None = None) -> list[_Column]:
     """Find columns of printed line numbers on one page.
 
     A column is accepted when its numbers count up by a constant step from top to bottom,
-    are about one line (or one step of lines) apart, mostly stand right beside a text line,
-    and no text line runs across the column near it. Section numbers and numbered table
-    columns fail these tests.
+    are about one line (or one step of lines) apart and mostly stand beside a text line. A
+    column in the margin (outside ``block``, the left and right edges of the document's text)
+    must not be crossed by any text of the page. A column inside the text block (a two-column
+    gutter) must not be crossed near its numbers, must run along a good part of the page and
+    must have text close by on both sides. Section numbers and numbered table columns, also on
+    a page that holds only a table, fail these tests.
     """
     if not body:
         return []
@@ -209,20 +220,48 @@ def _line_number_columns(numbers: list[_Segment], body: list[_Segment]) -> list[
                 continue
             x0 = min(s.x0 for s in col)
             x1 = max(s.x1 for s in col)
-            top = col[0].ymid + 2 * pitch
-            bottom = col[-1].ymid - 2 * pitch
-            if any(b.x0 < x0 - 2 and b.x1 > x1 + 2 and bottom <= b.ymid <= top for b in body):
-                continue
-            left = right = 0
+            # In a margin (no text of the page on that side), no text may cross the column
+            # anywhere. In the text area (a two-column gutter), no text may cross it near its
+            # numbers, and it must run along a good part of the page, unlike a numbered table.
+            if block is not None:
+                in_margin = x1 <= block[0] + 1 or x0 >= block[1] - 1
+            else:
+                in_margin = all(b.x0 >= x1 - 1 for b in body) or all(b.x1 <= x0 + 1 for b in body)
+            if in_margin:
+                if any(b.x0 < x0 - 2 and b.x1 > x1 + 2 for b in body):
+                    continue
+            else:
+                top = col[0].ymid + 2 * pitch
+                bottom = col[-1].ymid - 2 * pitch
+                if any(b.x0 < x0 - 2 and b.x1 > x1 + 2 and bottom <= b.ymid <= top for b in body):
+                    continue
+                extent = max(b.y1 for b in body) - min(b.y0 for b in body)
+                if len(col) * step < 8 or (col[0].ymid - col[-1].ymid) + pitch < 0.4 * extent:
+                    continue
+                both = 0
+                for n in col:
+                    tol = 0.6 * max(n.y1 - n.y0, height)
+                    same = [b for b in body if abs(b.ymid - n.ymid) <= tol]
+                    if any(n.x0 - 30 <= b.x1 <= n.x1 + 2 for b in same) and \
+                            any(n.x0 - 2 <= b.x0 <= n.x1 + 30 for b in same):
+                        both += 1
+                if both < 0.5 * len(col):
+                    continue
+            near = {"left": 0, "right": 0}
+            beside = {"left": 0, "right": 0}
             for n in col:
                 tol = 0.6 * max(n.y1 - n.y0, height)
                 same = [b for b in body if abs(b.ymid - n.ymid) <= tol]
-                if any(-1 <= b.x0 - n.x1 <= 40 for b in same):
-                    left += 1
-                if any(-1 <= n.x0 - b.x1 <= 40 for b in same):
-                    right += 1
-            side = "left" if left >= right else "right"
-            if max(left, right) < 0.6 * len(col):
+                if any(b.x0 >= n.x1 - 1 for b in same):
+                    beside["left"] += 1
+                    near["left"] += any(b.x0 - n.x1 <= 40 for b in same if b.x0 >= n.x1 - 1)
+                if any(b.x1 <= n.x0 + 1 for b in same):
+                    beside["right"] += 1
+                    near["right"] += any(n.x0 - b.x1 <= 40 for b in same if b.x1 <= n.x0 + 1)
+            # The side the numbers' text is on: most numbers have text on that side, and many
+            # right beside them (short lines such as a title or a paragraph's last line are far).
+            side = "left" if (near["left"], beside["left"]) >= (near["right"], beside["right"]) else "right"
+            if beside[side] < 0.6 * len(col) or near[side] < 0.4 * len(col):
                 continue
             columns.append(_Column(col, values, x0, x1, side, step, pitch))
             used.update(id(s) for s in col)
@@ -261,17 +300,21 @@ def load_pdf(path: str) -> Stream:
         raise ManuscriptError(f"{path}: cannot read the PDF ({exc.__class__.__name__}: {exc})") from exc
     stream.page_count = len(pages)
     pending_hyphen = False
-    for page_no, layout in enumerate(pages, 1):
+    per_page = []
+    for layout in pages:
         ordered: list[tuple[_Segment, bool]] = []  # (segment, is a number standing alone in its line)
-        numbers: list[_Segment] = []
         for line in _text_lines(layout):
             segs = _segments(line)
             for seg in segs:
-                is_number = bool(_NUMBER.match(seg.text))
-                if is_number:
-                    numbers.append(seg)
-                ordered.append((seg, is_number and len(segs) == 1))
-        columns = _line_number_columns(numbers, [s for s, _ in ordered if not _NUMBER.match(s.text)])
+                ordered.append((seg, bool(_NUMBER.match(seg.text)) and len(segs) == 1))
+        per_page.append(ordered)
+    # The document's text block: where most lines start and end.
+    starts = sorted(sg.x0 for ordered in per_page for sg, _ in ordered if not _NUMBER.match(sg.text))
+    ends = sorted(sg.x1 for ordered in per_page for sg, _ in ordered if not _NUMBER.match(sg.text))
+    block = (starts[len(starts) // 10], ends[len(ends) * 9 // 10]) if len(starts) >= 20 else None
+    for page_no, ordered in enumerate(per_page, 1):
+        numbers = [sg for sg, _ in ordered if _NUMBER.match(sg.text)]
+        columns = _line_number_columns(numbers, [sg for sg, _ in ordered if not _NUMBER.match(sg.text)], block)
         if columns:
             stream.pages_with_line_numbers.add(page_no)
         in_columns = {id(m) for c in columns for m in c.members}

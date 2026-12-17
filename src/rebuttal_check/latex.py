@@ -21,13 +21,15 @@ _DROP = {
     "clearpage": 0, "newpage": 0, "pagebreak": 0, "nopagebreak": 0, "smallskip": 0,
     "medskip": 0, "bigskip": 0, "hline": 0, "toprule": 0, "midrule": 0, "bottomrule": 0,
     "cline": 1, "cmidrule": 1, "tableofcontents": 0, "appendix": 0, "protect": 0,
-    "footnotemark": 0, "phantom": 1, "hphantom": 1, "vphantom": 1, "today": 0,
+    "footnotemark": 0, "linelabel": 1, "phantom": 1, "hphantom": 1, "vphantom": 1, "today": 0,
 }
 # Citations and cross-references: their printed form (numbers, author-year) is unknown in the source.
 _REFS = {
     "cite", "citep", "citet", "citealp", "citealt", "citeauthor", "citeyear", "parencite",
     "textcite", "autocite", "footcite", "nocite", "ref", "eqref", "autoref", "cref", "Cref",
-    "pageref", "vref", "nameref", "Autoref", "fullcite", "supercite",
+    "pageref", "vref", "nameref", "Autoref", "fullcite", "supercite", "lineref", "linerefr",
+    "linerefp", "citealp", "citeyearpar", "citetext", "smartcite", "Textcite", "Parencite",
+    "Citet", "Citep", "Cite", "labelcref", "namecref", "nameCref",
 }
 # Commands with several arguments of which one is shown: name -> (number of arguments, index kept).
 _KEEP_ONE = {"textcolor": (2, 1), "href": (2, 1), "colorbox": (2, 1), "replaced": (2, 0),
@@ -144,21 +146,29 @@ def find_env_end(s: str, i: int, env: str) -> tuple[int, int]:
     return len(s), len(s)
 
 
-def latex_to_text(src: str, placeholder: str = "", keep_math: bool = False) -> str:
+def latex_to_text(src: str, placeholder: str = "", keep_math: bool = False, ref_mark: str | None = None,
+                  math_mark: str | None = None, footnotes_last: bool = False) -> str:
     """Convert LaTeX to plain text.
 
     Formatting commands keep their text, structural commands disappear, and math,
-    citations and cross-references become ``placeholder`` (surrounded by spaces).
-    With ``keep_math``, math is kept as written (for display).
+    citations and cross-references become ``placeholder`` (surrounded by spaces), or
+    ``math_mark`` and ``ref_mark`` when given. With ``keep_math``, math is kept as written
+    (for display). With ``footnotes_last``, footnote text is moved to the end, as a PDF
+    prints it away from the sentence that carries the footnote mark.
     """
-    return _convert(strip_comments(src), placeholder, keep_math)
+    notes: list[str] | None = [] if footnotes_last else None
+    text = _convert(strip_comments(src), placeholder, keep_math, ref_mark, math_mark, notes)
+    return text + ("\n" + "\n".join(notes) if notes else "")
 
 
-def _convert(s: str, ph: str, keep_math: bool = False) -> str:
+def _convert(s: str, ph: str, keep_math: bool = False, ref_ph: str | None = None,
+             math_ph: str | None = None, notes: list[str] | None = None) -> str:
     out: list[str] = []
     i = 0
     n = len(s)
     mark = f" {ph} " if ph else " "
+    rmark = f" {ref_ph} " if ref_ph else mark
+    mmark = f" {math_ph} " if math_ph else mark
     while i < n:
         c = s[i]
         if c == "\\":
@@ -171,7 +181,7 @@ def _convert(s: str, ph: str, keep_math: bool = False) -> str:
             base = name.rstrip("*") if len(name) > 1 else name
             if name in ("(", "["):
                 end = _find_math_end(s, j, "\\)" if name == "(" else "\\]")
-                out.append(s[i:end + 2] if keep_math else mark)
+                out.append(s[i:end + 2] if keep_math else mmark)
                 i = end + 2
                 continue
             if name in _SPACE:
@@ -192,7 +202,7 @@ def _convert(s: str, ph: str, keep_math: bool = False) -> str:
                 env = (env or "").strip()
                 if env in _MATH_ENVS:
                     _, after = find_env_end(s, j, env)
-                    out.append(mark)
+                    out.append(mmark)
                     i = after
                     continue
                 if env in _SKIP_ENVS:
@@ -216,8 +226,20 @@ def _convert(s: str, ph: str, keep_math: bool = False) -> str:
                     if opt is None:
                         break
                     j = j2
-                _, j = read_group(s, j)
-                out.append(mark)
+                keys, j = read_group(s, j)
+                if ref_ph == "\ue001":
+                    # Manuscript mode: keep the keys, so that the printed citation can be checked.
+                    kind = "cite" if "cite" in base.lower() else "ref"
+                    out.append(f" \ue001{kind}:{re.sub(r'\\s+', '', keys or '')}\ue003 ")
+                else:
+                    out.append(rmark)
+                i = j
+                continue
+            if base in ("footnote", "footnotetext") and notes is not None:
+                _, j = read_optional(s, j)
+                content, j = read_group(s, j)
+                notes.append(_convert(content or "", ph, keep_math, ref_ph, math_ph, notes))
+                out.append(" ")
                 i = j
                 continue
             if base in _DROP:
@@ -238,7 +260,7 @@ def _convert(s: str, ph: str, keep_math: bool = False) -> str:
                 for _k in range(count):
                     a, j = read_group(s, j)
                     args.append(a or "")
-                out.append(" " + _convert(args[keep], ph, keep_math) + " ")
+                out.append(" " + _convert(args[keep], ph, keep_math, ref_ph, math_ph, notes) + " ")
                 i = j
                 continue
             # Any other command: drop the name and an optional argument, keep braced text.
@@ -249,11 +271,11 @@ def _convert(s: str, ph: str, keep_math: bool = False) -> str:
         if c == "$":
             if s.startswith("$$", i):
                 end = _find_math_end(s, i + 2, "$$")
-                out.append(s[i:end + 2] if keep_math else mark)
+                out.append(s[i:end + 2] if keep_math else mmark)
                 i = end + 2
             else:
                 end = _find_math_end(s, i + 1, "$")
-                out.append(s[i:end + 1] if keep_math else mark)
+                out.append(s[i:end + 1] if keep_math else mmark)
                 i = end + 1
             continue
         if c == "~":
