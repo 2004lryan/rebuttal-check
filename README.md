@@ -1,0 +1,309 @@
+# rebuttal-check
+
+When you revise a paper, the response letter says what changed: "the sentence now reads ...",
+"we added ... (page 5, lines 120-125)", "we removed ...". Sometimes the final manuscript was not
+changed, was changed to different wording, or the page and line numbers point somewhere else.
+Second-round reviewers notice. `rebuttal-check` reads the response letter and checks each claim
+against the revised manuscript (LaTeX source and/or PDF), on your own machine and in CI.
+
+It is for authors (and co-authors checking each other's work) before a revision goes back to the
+journal or conference. It does not write the letter and it does not judge whether a response is
+convincing.
+
+For every reviewer comment it reports one of:
+
+| Status | Meaning |
+|---|---|
+| `ok` | The quoted new text is in the manuscript, at the cited page and lines when those could be checked. |
+| `missing` | The quoted new text is not in the manuscript, and nothing close enough is either. |
+| `wording differs` | Not word for word, but a passage at least 80 % similar is; the closest passage and the differing words are shown. |
+| `old text still present` | Text the letter says was removed or replaced is still in the manuscript. |
+| `wrong page` | The new text is on a different page than cited, or at different lines (when the PDF has line numbers). |
+| `no response` | The comment has an empty response (or only "TODO", "TBD", ...). |
+| `not checkable` | Nothing in the response could be checked reliably, e.g. "we shortened the discussion" with no quoted text. |
+
+The exit code is 1 when any item is `missing`, `wording differs`, `old text still present`,
+`wrong page` or `no response`, so it can fail a CI job.
+
+## Install
+
+```sh
+pipx install rebuttal-check     # or: pip install rebuttal-check
+```
+
+Python 3.10 or newer. The only dependency is pdfminer.six (for reading PDFs). Files are read
+locally and never uploaded anywhere.
+
+## Use
+
+```sh
+rebuttal-check response.md --revised paper.tex                 # LaTeX source only
+rebuttal-check response.tex --revised main.tex paper.pdf       # source and PDF (pages, lines)
+rebuttal-check response.md --revised paper.pdf --original old.pdf
+rebuttal-check response.md --revised paper.pdf --format markdown -o report.md
+rebuttal-check response.md --parse-only                        # show how the letter was read
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `-r`, `--revised FILE ...` | | The revised manuscript: one or more `.tex` files (in order; `\input` and `\include` are followed) and/or one PDF. |
+| `--original FILE ...` | | The original manuscript. Confirms that quoted old text was there before and notes new text that was already there. |
+| `-f`, `--format` | `text` | `text`, `markdown` (a table, e.g. for a pull request comment) or `json`. |
+| `-o`, `--output FILE` | | Write the report to a file. |
+| `--letter-format` | `auto` | `latex` or `markdown`; by default `.tex` files are LaTeX and everything else Markdown. |
+| `--similarity X` | 0.8 | From this similarity on, a near miss is `wording differs` rather than `missing`. |
+| `--min-words N` | 4 | Quotes with fewer words are too short to locate reliably and are not checked. |
+| `--page-offset N` | 0 | PDF page = cited page + N, for a PDF with a cover page or other front matter. |
+| `--line-tolerance N` | 1 | Accept line references that are off by up to N lines. |
+| `--strict` | | Also exit 1 when an item is `not checkable`. |
+| `--parse-only` | | Print the comments, responses, quotes and references found in the letter as JSON, without checking. |
+
+Exit codes: 0 all checked items are fine, 1 something failed, 2 a file could not be read or the
+letter has no recognisable comments.
+
+## Example
+
+Copy this into a shell; it writes a tiny manuscript and response letter and checks them:
+
+```sh
+mkdir rebuttal-demo && cd rebuttal-demo
+cat > revised.tex <<'EOF'
+\documentclass{article}
+\begin{document}
+\section{Methods}
+We collected 1{,}204 hourly temperature records from 36 rooftop stations.
+The stations were calibrated against a reference thermometer before deployment.
+
+\section{Discussion}
+Our results are limited to one summer and one city.
+We believe the effect is universal across all climates.
+\end{document}
+EOF
+cat > response.md <<'EOF'
+## Reviewer 1
+
+**Comment 1.1:** Please state the sample size.
+
+**Response:** Done. The sentence now reads: "We collected 1,204 hourly temperature records
+from 36 rooftop stations."
+
+**Comment 1.2:** How were the stations calibrated?
+
+**Response:** We added: "The stations were carefully calibrated against a reference thermometer
+before deployment."
+
+**Comment 1.3:** The claim of universality is not supported.
+
+**Response:** We agree and removed it.
+
+Original text: We believe the effect is universal across all climates.
+
+**Comment 1.4:** Please discuss wind.
+
+**Response:** TODO
+EOF
+rebuttal-check response.md --revised revised.tex
+```
+
+Output (exit code 1):
+
+```
+response.md against revised.tex: 4 item(s), 1 ok, 3 failed
+
+ok                      Reviewer 1, Comment 1.1  (letter line 3)
+                        - new text found: "We collected 1,204 hourly temperature records from 36
+                            rooftop stations."
+WORDING DIFFERS         Reviewer 1, Comment 1.2  (letter line 8)
+                        - [wording differs] new text "The stations were carefully calibrated against
+                            a reference thermometer before deployment." is not in the manuscript
+                            word for word (similarity 0.95)
+                            closest passage: "The stations were calibrated against a reference
+                            thermometer before deployment"
+                            differences: "carefully" not in manuscript
+OLD TEXT STILL PRESENT  Reviewer 1, Comment 1.3  (letter line 13)
+                        - [old text still present] old text is still in the manuscript: "We believe
+                            the effect is universal across all climates."
+NO RESPONSE             Reviewer 1, Comment 1.4  (letter line 19)
+                        - [no response] the comment has no response
+```
+
+Note that `1,204` in the letter matches `1{,}204` in the source: both sides are compared as plain
+words. Give the compiled PDF as well (`--revised revised.tex revised.pdf`) to also check page
+references, and line references if the PDF was compiled with line numbers.
+
+## Letters it can read
+
+### Comments and responses
+
+A new item starts at a line that begins with a comment label, as a heading, in bold, or as plain
+text followed by `:` or `.`:
+
+- `Comment 1.2`, `Point 3`, `Remark 4`, `Question 2`, `Issue 1`, `Concern 5`
+- `Reviewer 2, Comment 3`, `Referee 1 Point 4`
+- `R1.2`, `R1-2`, `Rev1.2`, `R1C2`
+
+Reviewer sections are headings such as `## Reviewer 2`, `\section*{Response to Reviewer 1}`,
+`Referee B`, `Editor` or `Associate Editor`.
+
+Inside an item, the response starts at a line beginning with `Response:`, `Reply:`, `Answer:`,
+`Our response:` or `Authors' response:` (bold or not). In Markdown, a comment quoted as a
+`> blockquote` at the top of the item is also understood; everything after it is the response.
+In LaTeX, comment and response environments are recognised:
+
+```latex
+\begin{comment}[1.2] ... \end{comment}          % also: reviewercomment, revcomment, point, ...
+\begin{reply} ... \end{reply}                   % also: response, answer, authorresponse, ...
+```
+
+When the tool cannot tell the comment from the response, the item is `not checkable` and only the
+explicit markers below are used, never phrases that may be the reviewer's own words.
+
+### Marking changes explicitly (recommended)
+
+Quoted text found by phrases (see below) is a heuristic. To be sure every change is checked,
+mark it. In Markdown:
+
+````markdown
+**Revised text (p. 5, lines 120-125):**
+> The new sentence as it appears in the manuscript.
+
+Original text: The sentence as it was before.
+
+```revised p. 6
+A passage in a fenced block.
+```
+````
+
+Labels: `Revised text:`, `New text:`, `Added text:`, `Changed to:`, `Now reads:` for new text;
+`Original text:`, `Old text:`, `Previous text:`, `Removed text:` for old text; `Location: p. 5,
+lines 3-4` for a reference that applies to the whole response. The text follows on the same line,
+in the next paragraph, a blockquote or a fenced block.
+
+In LaTeX, the same with environments (and the same labels as in Markdown). These definitions
+print them as quotes; copy them into the letter's preamble or use your own:
+
+```latex
+\newenvironment{reviewercomment}{\par\medskip\noindent\itshape}{\par}
+\newenvironment{reply}{\par\smallskip\noindent\textbf{Response:}\ }{\par}
+\newenvironment{revised}[1][]{\begin{quote}\textbf{Revised text\ifx\relax#1\relax\else\ (#1)\fi:}\ }{\end{quote}}
+\newenvironment{original}[1][]{\begin{quote}\textbf{Original text\ifx\relax#1\relax\else\ (#1)\fi:}\ }{\end{quote}}
+\newcommand{\location}[1]{\textbf{Location:} #1}
+
+\begin{reviewercomment}[1.1] Please state the sample size. \end{reviewercomment}
+\begin{reply}
+Done. \begin{revised}[p.~1, lines 2--3] We collected 1{,}204 records. \end{revised}
+\end{reply}
+```
+
+`\newtext{...}` and `\oldtext{...}` (with an optional `[location]`) are read the same way as the
+environments, for letters that prefer commands.
+
+### Recognised phrases
+
+Without explicit markers, a quoted passage counts only when a phrase in the response ties it to
+the manuscript, within the same sentence:
+
+- new text: "now reads", "reads as follows", "has been changed / revised / rewritten to", "was
+  replaced by", "we (have) added / inserted / rewrote", "has been added", "as follows", ...
+- old text: "previously read", "the original sentence was", "we removed / deleted", "has been
+  removed", ...
+- pairs: changed "A" to "B", replaced "A" with "B", "A" has been changed to "B", "A" -> "B".
+
+Quotes can be `"..."`, `“...”`, ` ``...'' `, `\textit{...}`, `\emph{...}`, a `quote` or
+`quotation` environment, Markdown italics, or a blockquote after a line ending in a colon. A quote
+that no phrase points at (for example the reviewer's words repeated in the response) is ignored.
+
+References are read from the same sentence (or the label): `page 5`, `p. 5`, `pp. 5-6`,
+`lines 120-125`, `l. 12`, `ll. 3-9`, `Section 3.2`, `Sec. 2`, `§4.1`, `Appendix B`. Without
+a reference next to the quote, all page and line references in the response apply.
+
+## How the checks work
+
+- **Text is compared as words.** LaTeX formatting commands keep their text; comments,
+  `\label`, figures' file names, tables' column specs, TikZ pictures and `\deleted{}` (changes
+  package) disappear. Case, punctuation, spacing (including non-breaking and full-width spaces),
+  ligatures and accents do not matter, and numeric citations like `[12]` are ignored.
+- **Math, citations and cross-references** in a LaTeX quote (`$...$`, `\cite{}`, `\ref{}`) may
+  stand for up to eight words of a PDF. Against LaTeX source, numbers in a quote that the source
+  writes as `\ref` or `\cite` may be missing.
+- **Near misses** are found by comparing the quote with the most similar passage of the
+  manuscript (difflib). From `--similarity` (0.8) on the item is `wording differs`.
+- **Old text** is reported when it occurs word for word anywhere except inside the matching new
+  text (so changing "the model was fitted" to "the model was fitted by least squares" is not a
+  false alarm).
+- **Pages** come from the PDF (pdfminer.six). Words hyphenated across a line or page break are
+  joined.
+- **Line numbers** are only used when the PDF prints them in a margin or gutter column, as the
+  lineno package does: a column of numbers counting up by one that no text overlaps. Each text
+  line takes the number printed beside it. Without such numbers, line references are reported as
+  "not checked", never guessed.
+- **Section references** are listed but not checked.
+
+## Pair it with latexdiff
+
+[latexdiff](https://ctan.org/pkg/latexdiff) marks up the differences between the original and the
+revised LaTeX source, which many journals want as a "tracked changes" PDF. It shows what changed,
+but not whether the response letter describes those changes correctly. Run both: latexdiff for
+the marked-up manuscript, rebuttal-check for the letter. Give rebuttal-check the clean revised
+source or PDF, not the latexdiff output (whose deleted text would still be found).
+
+## GitHub Actions
+
+```yaml
+- uses: 2004lryan/rebuttal-check@v0
+  with:
+    letter: response/response.tex
+    revised: paper/main.tex build/main.pdf
+    args: --original submitted/main.pdf --strict
+```
+
+## Python
+
+```python
+from rebuttal_check import Settings, check_items, load, read_letter
+
+items = read_letter("response.md")
+for result in check_items(items, load(["revised.tex"]), settings=Settings(similarity=0.85)):
+    print(result.status, result.item.label, [f.message for f in result.findings])
+```
+
+## Limitations
+
+- The letter parser is heuristic. Letters that number comments only through `\item` in a list,
+  or interleave comment and response without any label, are not split; check with
+  `--parse-only`, and use the explicit markers above when in doubt.
+- Paraphrased claims ("we added a paragraph on wind") cannot be checked; such items are
+  `not checkable`.
+- PDF text extraction depends on the PDF: running headers, footnotes or floats inside a quoted
+  passage can turn an exact match into `wording differs`. Scanned PDFs have no text.
+- Page numbers are PDF page numbers (use `--page-offset` if the printed numbers differ). Line
+  numbers are only checked on pages where a line-number column is found; lineno sometimes prints
+  a paragraph's last number next to a float instead of the line, which then has no number.
+- Math in a Markdown quote is compared as plain words, so it may not match LaTeX source.
+- Section references are not checked.
+
+## Related tools
+
+- [rejoinderoo](https://github.com/andreas-bauer/rejoinderoo) creates a response letter (LaTeX or
+  Typst) from a CSV or Excel file of comments and responses.
+- [latex-response-reviewers](https://github.com/firefly-cpp/latex-response-reviewers) (on CTAN as
+  `jourrr`) is a LaTeX template for response letters.
+- [latexdiff](https://ctan.org/pkg/latexdiff) marks up differences between two LaTeX files.
+
+None of these read the response letter and check it against the manuscript; rebuttal-check can be
+used with any of them.
+
+## Development
+
+```sh
+python -m pip install -e ".[test]"
+python -m pytest
+```
+
+The tests build their PDFs on the fly with reportlab: manuscripts with and without lineno-style
+line numbers, two-column pages, hyphenation across lines and pages. Letters that the tool
+misreads (with a description of their layout) are especially welcome as bug reports.
+
+## License
+
+MIT

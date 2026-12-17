@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rebuttal-check"
+dynamic = ["version"]
+description = "Check that the changes a response letter claims are really in the revised manuscript: quoted new text present, old text gone, page and line references right, every comment answered."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Panlin Li" }]
+dependencies = ["pdfminer.six>=20231228"]
+keywords = ["peer review", "response letter", "rebuttal", "revision", "latex", "manuscript", "pdf", "latexdiff"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Text Processing :: Markup :: LaTeX",
+]
+
+[project.optional-dependencies]
+test = ["pytest", "reportlab"]
+
+[project.urls]
+Homepage = "https://github.com/2004lryan/rebuttal-check"
+Issues = "https://github.com/2004lryan/rebuttal-check/issues"
+
+[project.scripts]
+rebuttal-check = "rebuttal_check.cli:main"
+
+[tool.hatch.version]
+path = "src/rebuttal_check/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rebuttal_check"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]

@@ -1,0 +1,303 @@
+"""Check each item of a response letter against the revised manuscript."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .letter import Item, Quote, Ref
+from .manuscript import Manuscript
+from .textnorm import PLACEHOLDER, Fuzzy, Stream, find_closest, find_exact, word_diff, words
+
+OK = "ok"
+MISSING = "missing"
+WORDING = "wording differs"
+OLD_PRESENT = "old text still present"
+WRONG_PAGE = "wrong page"
+NO_RESPONSE = "no response"
+NOT_CHECKABLE = "not checkable"
+
+#: Worst first. Everything before NOT_CHECKABLE makes the run fail.
+STATUSES = [NO_RESPONSE, MISSING, OLD_PRESENT, WRONG_PAGE, WORDING, NOT_CHECKABLE, OK]
+FAILING = {NO_RESPONSE, MISSING, OLD_PRESENT, WRONG_PAGE, WORDING}
+CODES = {OK: "ok", MISSING: "missing", WORDING: "wording_differs", OLD_PRESENT: "old_text_present",
+         WRONG_PAGE: "wrong_page", NO_RESPONSE: "no_response", NOT_CHECKABLE: "not_checkable"}
+
+_EMPTY_RESPONSES = {"todo", "tbd", "tba", "xxx", "to do", "to be done", "to be added", "response",
+                    "reply", "answer", "pending", "n a", "na", "none"}
+
+
+@dataclass
+class Settings:
+    #: A passage at least this similar (0-1) counts as "wording differs" rather than "missing".
+    similarity: float = 0.8
+    #: Quotes with fewer words are too short to locate reliably and are not checked.
+    min_words: int = 4
+    #: PDF page = page cited in the letter + page_offset.
+    page_offset: int = 0
+    #: A line reference may be off by this many lines.
+    line_tolerance: int = 1
+
+
+@dataclass
+class Finding:
+    status: str
+    message: str
+    quote: int | None = None  # index into item.quotes
+    closest: str | None = None
+    similarity: float | None = None
+    differences: list[str] = field(default_factory=list)
+    pages: list[int] = field(default_factory=list)
+    lines: list[int] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        d = {"status": CODES[self.status], "message": self.message}
+        if self.quote is not None:
+            d["quote"] = self.quote
+        if self.closest is not None:
+            d["closest"] = self.closest
+        if self.similarity is not None:
+            d["similarity"] = round(self.similarity, 3)
+        if self.differences:
+            d["differences"] = self.differences
+        if self.pages:
+            d["pages"] = self.pages
+        if self.lines:
+            d["lines"] = self.lines
+        return d
+
+
+@dataclass
+class ItemResult:
+    item: Item
+    findings: list[Finding] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    checked: bool = False  # True when at least one quoted passage was checked
+
+    @property
+    def status(self) -> str:
+        failing = [f.status for f in self.findings if f.status in FAILING]
+        if failing:
+            return min(failing, key=STATUSES.index)
+        return OK if self.checked else NOT_CHECKABLE
+
+    def to_dict(self) -> dict:
+        d = self.item.to_dict()
+        d["status"] = CODES[self.status]
+        d["findings"] = [f.to_dict() for f in self.findings]
+        d["notes"] = self.notes
+        return d
+
+
+def _preview(text: str, n: int = 12) -> str:
+    w = text.split()
+    return " ".join(w[:n]) + (" ..." if len(w) > n else "")
+
+
+def _fmt_pages(pages: list[int]) -> str:
+    if not pages:
+        return "?"
+    if len(pages) == 1:
+        return f"p. {pages[0]}"
+    return f"pp. {pages[0]}-{pages[-1]}"
+
+
+def _fmt_lines(lines: list[int]) -> str:
+    if len(lines) == 1:
+        return f"line {lines[0]}"
+    return f"lines {lines[0]}-{lines[-1]}"
+
+
+def _ranges(refs: list[Ref], kind: str, offset: int = 0) -> list[tuple[int, int]]:
+    out = []
+    for r in refs:
+        if r.kind == kind:
+            rng = r.as_range()
+            if rng:
+                out.append((rng[0] + offset, rng[1] + offset))
+    return out
+
+
+def _overlaps(found: list[int], ranges: list[tuple[int, int]], tol: int = 0) -> bool:
+    if not found:
+        return False
+    lo, hi = min(found), max(found)
+    return any(a - tol <= hi and lo <= b + tol for a, b in ranges)
+
+
+def _qtokens(q: Quote) -> list[str]:
+    return [t for t, _ in words(q.match_text)]
+
+
+def _qdisplay(q: Quote) -> list[str]:
+    return [d for _, d in words(q.match_text)]
+
+
+def _locate(stream: Stream, qt: list[str], settings: Settings, cited_pages: list[tuple[int, int]]):
+    """Where the quote is in ``stream``: (start, end, similarity) or None."""
+    hits = find_exact(stream, qt)
+    if hits:
+        for a, b in hits:
+            if cited_pages and _overlaps(stream.pages_of(a, b), cited_pages):
+                return a, b, 1.0
+        a, b = hits[0]
+        return a, b, 1.0
+    fz = find_closest(stream, qt)
+    if fz and fz.score >= settings.similarity:
+        return fz.start, fz.end, fz.score
+    return None
+
+
+def check_items(items: list[Item], revised: Manuscript, original: Manuscript | None = None,
+                settings: Settings | None = None) -> list[ItemResult]:
+    settings = settings or Settings()
+    return [_check_item(it, revised, original, settings) for it in items]
+
+
+def _check_item(item: Item, revised: Manuscript, original: Manuscript | None, settings: Settings) -> ItemResult:
+    res = ItemResult(item)
+    # Every comment needs an answer.
+    if item.response is None:
+        res.findings.append(Finding(NOT_CHECKABLE, "could not tell the comment from the response; "
+                                    "start the response with \"Response:\" or use a reply environment"))
+    else:
+        text = " ".join(t for t, _ in words(item.response) if t != PLACEHOLDER)
+        if not text or text in _EMPTY_RESPONSES:
+            res.findings.append(Finding(NO_RESPONSE, "the comment has no response"))
+    if not item.quotes and not any(f.status == NO_RESPONSE for f in res.findings):
+        if item.response:
+            res.notes.append("no quoted text in the response, so no change could be checked")
+    if any(r.kind == "section" for r in item.refs):
+        secs = ", ".join(r.text for r in item.refs if r.kind == "section")
+        res.notes.append(f"section references are not checked ({secs})")
+
+    new_spans: list[tuple[int, int]] = []
+    for i, q in enumerate(item.quotes):
+        if q.role != "new":
+            continue
+        _check_new(i, q, item, res, revised, original, settings, new_spans)
+    for i, q in enumerate(item.quotes):
+        if q.role != "old":
+            continue
+        _check_old(i, q, res, revised, original, settings, new_spans)
+    return res
+
+
+def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscript,
+               original: Manuscript | None, settings: Settings, new_spans: list[tuple[int, int]]) -> None:
+    qt = _qtokens(q)
+    nwords = sum(1 for t in qt if t != PLACEHOLDER)
+    pv = _preview(q.text)
+    if nwords < settings.min_words:
+        res.findings.append(Finding(NOT_CHECKABLE, f'new text "{pv}" is too short to locate reliably '
+                                    f"({nwords} word(s); minimum {settings.min_words})", i))
+        return
+    stream = revised.text
+    if stream is None:
+        return
+    res.checked = True
+    hits = find_exact(stream, qt)
+    located = None
+    if hits:
+        new_spans.extend(hits)
+        finding = Finding(OK, f'new text found: "{pv}"', i)
+    else:
+        fz: Fuzzy | None = find_closest(stream, qt)
+        if fz and fz.score >= settings.similarity:
+            new_spans.append((fz.start, fz.end))
+            finding = Finding(WORDING, f'new text "{pv}" is not in the manuscript word for word '
+                              f"(similarity {fz.score:.2f})", i, closest=stream.snippet(fz.start, fz.end),
+                              similarity=fz.score,
+                              differences=word_diff(_qdisplay(q), qt, stream, fz.start, fz.end))
+        else:
+            finding = Finding(MISSING, f'new text not found: "{pv}"', i)
+            if fz and fz.score >= 0.5:
+                finding.closest = stream.snippet(fz.start, fz.end)
+                finding.similarity = fz.score
+            res.findings.append(finding)
+            return
+    if stream.kind == "pdf":
+        a, b = (hits[0] if hits else (new_spans[-1]))
+        finding.pages = stream.pages_of(a, b)
+        finding.lines = stream.lines_of(a, b)
+    res.findings.append(finding)
+
+    if original is not None and original.text is not None and find_exact(original.text, qt):
+        res.notes.append(f'new text "{_preview(q.text, 6)}" was already in the original manuscript')
+
+    # Page and line references.
+    refs = q.refs or item.refs
+    pages = _ranges(refs, "page", settings.page_offset)
+    lines = _ranges(refs, "line")
+    if not pages and not lines:
+        return
+    pdf = revised.pdf
+    if pdf is None:
+        res.notes.append("page and line references not checked: no PDF of the revised manuscript given")
+        return
+    located = _locate(pdf, qt, settings, pages)
+    if located is None:
+        res.notes.append(f'new text "{_preview(q.text, 6)}" was not found in the PDF, so its page was not '
+                         "checked (is the PDF up to date?)")
+        return
+    a, b, _score = located
+    found_pages = pdf.pages_of(a, b)
+    found_lines = pdf.lines_of(a, b)
+    finding.pages, finding.lines = found_pages, found_lines
+    cited = ", ".join(r.text for r in refs if r.kind in ("page", "line"))
+    if pages and not _overlaps(found_pages, pages):
+        res.findings.append(Finding(WRONG_PAGE, f"cited {cited}, but the new text is on "
+                                    f"{_fmt_pages(found_pages)}", i, pages=found_pages, lines=found_lines))
+        return
+    if lines:
+        numbered = [p for p in found_pages if p in pdf.pages_with_line_numbers]
+        if not numbered or not found_lines:
+            res.notes.append(f"line reference not checked: no line numbers found in the PDF on "
+                             f"{_fmt_pages(found_pages)}")
+        elif not _overlaps(found_lines, lines, settings.line_tolerance):
+            res.findings.append(Finding(WRONG_PAGE, f"cited {cited}, but the new text is at "
+                                        f"{_fmt_lines(found_lines)} ({_fmt_pages(found_pages)})", i,
+                                        pages=found_pages, lines=found_lines))
+            return
+    where = _fmt_pages(found_pages) + (f", {_fmt_lines(found_lines)}" if found_lines and lines else "")
+    finding.message += f" ({where}, as cited)"
+
+
+def _check_old(i: int, q: Quote, res: ItemResult, revised: Manuscript, original: Manuscript | None,
+               settings: Settings, new_spans: list[tuple[int, int]]) -> None:
+    qt = _qtokens(q)
+    nwords = sum(1 for t in qt if t != PLACEHOLDER)
+    pv = _preview(q.text)
+    if nwords < settings.min_words:
+        res.findings.append(Finding(NOT_CHECKABLE, f'old text "{pv}" is too short to locate reliably '
+                                    f"({nwords} word(s); minimum {settings.min_words})", i))
+        return
+    stream = revised.text
+    if stream is None:
+        return
+    res.checked = True
+    hits = [(a, b) for a, b in find_exact(stream, qt)
+            if not any(na <= a and b <= nb for na, nb in new_spans)]
+    if hits:
+        a, b = hits[0]
+        where = ""
+        if stream.kind == "pdf":
+            where = f" on {_fmt_pages(stream.pages_of(a, b))}"
+        elif revised.pdf is not None:
+            loc = _locate(revised.pdf, qt, settings, [])
+            if loc:
+                where = f" on {_fmt_pages(revised.pdf.pages_of(loc[0], loc[1]))}"
+        res.findings.append(Finding(OLD_PRESENT, f'old text is still in the manuscript{where}: "{pv}"', i,
+                                    pages=stream.pages_of(a, b) if stream.kind == "pdf" else []))
+        return
+    msg = f'old text is gone: "{pv}"'
+    if original is not None and original.text is not None:
+        if find_exact(original.text, qt):
+            msg += " (it was in the original manuscript)"
+        else:
+            fz = find_closest(original.text, qt)
+            if fz and fz.score >= settings.similarity:
+                msg += f" (a similar passage was in the original manuscript, similarity {fz.score:.2f})"
+            else:
+                res.notes.append(f'old text "{_preview(q.text, 6)}" is not in the original manuscript either; '
+                                 "check that the letter quotes the original correctly")
+    res.findings.append(Finding(OK, msg, i))
