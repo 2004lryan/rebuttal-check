@@ -2,7 +2,7 @@
 
 from rebuttal_check.latex import latex_to_text, read_tex
 from rebuttal_check.letter import parse_letter, parse_refs, read_letter
-from rebuttal_check.textnorm import tokens
+from rebuttal_check.textnorm import REF_MARK, tokens
 
 
 def by_label(items):
@@ -298,6 +298,12 @@ def test_latex_to_text_markup():
            r"{\color{blue} blue} \footnote{note} \cite{a,b} \ref{fig:1} $x^2$ % comment")
     assert tokens(latex_to_text(src)) == ["naive", "cafe", "bold", "it", "new", "words", "kept", "red", "text",
                                           "50", "link", "blue", "note"]
+
+
+def test_citation_keys_are_kept_without_spaces():
+    out = latex_to_text(r"see \citep[p.~3]{smith2020, jones2021} and Fig.~\ref{fig:map}", ref_mark=REF_MARK)
+    assert REF_MARK + "cite:smith2020,jones2021\ue003" in out
+    assert REF_MARK + "ref:fig:map\ue003" in out
 
 
 def test_latex_to_text_environments():

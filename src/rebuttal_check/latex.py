@@ -230,7 +230,8 @@ def _convert(s: str, ph: str, keep_math: bool = False, ref_ph: str | None = None
                 if ref_ph == "\ue001":
                     # Manuscript mode: keep the keys, so that the printed citation can be checked.
                     kind = "cite" if "cite" in base.lower() else "ref"
-                    out.append(f" \ue001{kind}:{re.sub(r'\\s+', '', keys or '')}\ue003 ")
+                    compact = re.sub(r"\s+", "", keys or "")
+                    out.append(f" \ue001{kind}:{compact}\ue003 ")
                 else:
                     out.append(rmark)
                 i = j
