@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .latex import (document_body, find_env_end, latex_to_text, read_group, read_optional,
+from .latex import (carry, document_body, find_env_end, latex_to_text, read_group, read_optional,
                     skip_group, strip_comments)
 from .textnorm import PLACEHOLDER
 
@@ -40,7 +40,7 @@ class Quote:
 
     role: str  # "new" or "old"
     text: str  # plain text, for display
-    match_text: str  # plain text with PLACEHOLDER for math, citations and references
+    match_text: str  # plain text with PLACEHOLDER (and its source) for math, citations and references
     how: str  # how it was recognised, e.g. 'label "Revised text:"' or 'phrase "now reads"'
     refs: list[Ref] = field(default_factory=list)
 
@@ -369,14 +369,20 @@ def _md_to_text(raw: str, placeholder: str) -> str:
     t = re.sub(r"^\s*(```|~~~).*$", " ", t, flags=re.M)
     t = re.sub(r"^\s*>\s?", "", t, flags=re.M)
     t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
-    mark = f" {placeholder} " if placeholder else " "
-    t = re.sub(r"\$\$.+?\$\$", mark, t, flags=re.S)
-    t = re.sub(r"(?<![\\$])\$(?!\s)[^$\n]+?(?<!\s)\$", mark, t)
-    t = re.sub(r"\\(?:cite[pt]?|ref|eqref|cref|Cref|autoref)\{[^}]*\}", mark, t)
+    marks: list[str] = []
+
+    def stash(kind: str, source: str) -> str:  # out of reach of the Markdown rules below
+        marks.append(carry(placeholder, kind, source))
+        return f" \ue004{len(marks) - 1}\ue005 "
+
+    t = re.sub(r"\$\$(.+?)\$\$", lambda m: stash("math", m.group(1)), t, flags=re.S)
+    t = re.sub(r"(?<![\\$])\$((?!\s)[^$\n]+?(?<!\s))\$", lambda m: stash("math", m.group(1)), t)
+    t = re.sub(r"\\(cite[pt]?|ref|eqref|cref|Cref|autoref)\{([^}]*)\}",
+               lambda m: stash("cite" if "cite" in m.group(1) else "ref", re.sub(r"\s+", "", m.group(2))), t)
     t = t.replace("**", "").replace("__", "").replace("`", "")
     t = re.sub(r"(?<!\w)[*_](?=\S)(.+?)(?<=\S)[*_](?!\w)", r"\1", t)
     t = re.sub(r"^\s{0,3}#{1,6}\s*", "", t, flags=re.M)
-    return t
+    return re.sub("\ue004(\\d+)\ue005", lambda m: marks[int(m.group(1))], t)
 
 
 def _strip_wrapping_quotes(s: str) -> str:

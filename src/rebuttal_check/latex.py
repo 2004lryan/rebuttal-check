@@ -46,6 +46,14 @@ _ACCENTS = {"'", '"', "`", "^", "~", "=", ".", "c", "u", "v", "H", "r", "k", "d"
 _MATH_ENVS = {"equation", "equation*", "align", "align*", "gather", "gather*", "multline",
               "multline*", "eqnarray", "eqnarray*", "displaymath", "math", "flalign",
               "flalign*", "alignat", "alignat*", "dmath", "dmath*"}
+# Commands without arguments that print nothing. In a manuscript, any other command without
+# arguments may be one of the authors' own macros, such as a number: "\\nTrain{} records".
+_SILENT = set("""item bfseries mdseries itshape slshape scshape upshape rmfamily sffamily ttfamily normalfont em bf it
+rm sf tt tiny scriptsize footnotesize small normalsize large Large LARGE huge Huge selectfont xspace relax null
+leavevmode begingroup endgroup bgroup egroup hfill vfill hrulefill dotfill sloppy fussy singlespacing
+onehalfspacing doublespacing balance flushbottom raggedbottom FloatBarrier makeatletter makeatother
+frontmatter mainmatter backmatter listoffigures listoftables printbibliography allowbreak nobreak break
+unskip ignorespaces textdegree textmu textperiodcentered textbullet textasciitilde textquotesingle""".split())
 _SKIP_ENVS = {"tikzpicture", "pgfpicture", "comment", "filecontents", "filecontents*"}
 # Environments followed by arguments that are not text: name -> number of mandatory arguments.
 _ENV_ARGS = {"tabular": 1, "tabular*": 2, "tabularx": 2, "tabulary": 2, "array": 1,
@@ -152,7 +160,8 @@ def latex_to_text(src: str, placeholder: str = "", keep_math: bool = False, ref_
 
     Formatting commands keep their text, structural commands disappear, and math,
     citations and cross-references become ``placeholder`` (surrounded by spaces), or
-    ``math_mark`` and ``ref_mark`` when given. With ``keep_math``, math is kept as written
+    ``math_mark`` and ``ref_mark`` when given. The marks of :mod:`.textnorm` also carry the
+    formula or the keys, so that they can be compared. With ``keep_math``, math is kept as written
     (for display). With ``footnotes_last``, footnote text is moved to the end, as a PDF
     prints it away from the sentence that carries the footnote mark.
     """
@@ -161,14 +170,18 @@ def latex_to_text(src: str, placeholder: str = "", keep_math: bool = False, ref_
     return text + ("\n" + "\n".join(notes) if notes else "")
 
 
+def carry(mark: str, kind: str, source: str) -> str:
+    """``mark`` with what it stands for, when it is one of the private-use marks of textnorm."""
+    if not "\ue000" <= mark <= "\ue002":
+        return f" {mark} " if mark else " "
+    return f" {mark}{kind}:{' '.join(source.split())}\ue003 "
+
+
 def _convert(s: str, ph: str, keep_math: bool = False, ref_ph: str | None = None,
              math_ph: str | None = None, notes: list[str] | None = None) -> str:
     out: list[str] = []
     i = 0
     n = len(s)
-    mark = f" {ph} " if ph else " "
-    rmark = f" {ref_ph} " if ref_ph else mark
-    mmark = f" {math_ph} " if math_ph else mark
     while i < n:
         c = s[i]
         if c == "\\":
@@ -181,7 +194,7 @@ def _convert(s: str, ph: str, keep_math: bool = False, ref_ph: str | None = None
             base = name.rstrip("*") if len(name) > 1 else name
             if name in ("(", "["):
                 end = _find_math_end(s, j, "\\)" if name == "(" else "\\]")
-                out.append(s[i:end + 2] if keep_math else mmark)
+                out.append(s[i:end + 2] if keep_math else carry(math_ph or ph, "math", s[j:end]))
                 i = end + 2
                 continue
             if name in _SPACE:
@@ -201,8 +214,10 @@ def _convert(s: str, ph: str, keep_math: bool = False, ref_ph: str | None = None
                 env, j = read_group(s, j)
                 env = (env or "").strip()
                 if env in _MATH_ENVS:
-                    _, after = find_env_end(s, j, env)
-                    out.append(mmark)
+                    if env.startswith("alignat"):
+                        _, j = read_group(s, j)
+                    end, after = find_env_end(s, j, env)
+                    out.append(carry(math_ph or ph, "math", s[j:end]))
                     i = after
                     continue
                 if env in _SKIP_ENVS:
@@ -227,13 +242,8 @@ def _convert(s: str, ph: str, keep_math: bool = False, ref_ph: str | None = None
                         break
                     j = j2
                 keys, j = read_group(s, j)
-                if ref_ph == "\ue001":
-                    # Manuscript mode: keep the keys, so that the printed citation can be checked.
-                    kind = "cite" if "cite" in base.lower() else "ref"
-                    compact = re.sub(r"\s+", "", keys or "")
-                    out.append(f" \ue001{kind}:{compact}\ue003 ")
-                else:
-                    out.append(rmark)
+                kind = "cite" if "cite" in base.lower() else "ref"
+                out.append(carry(ref_ph or ph, kind, re.sub(r"\s+", "", keys or "")))
                 i = j
                 continue
             if base in ("footnote", "footnotetext") and notes is not None:
@@ -267,16 +277,21 @@ def _convert(s: str, ph: str, keep_math: bool = False, ref_ph: str | None = None
             # Any other command: drop the name and an optional argument, keep braced text.
             if len(name) > 1:
                 _, j = read_optional(s, j)
+                if math_ph == "\ue002" and base not in _SILENT:
+                    content, after = read_group(s, j)
+                    if not (content or "").strip():
+                        out.append(carry(math_ph, "macro", "\\" + name))
+                        j = after
             i = j
             continue
         if c == "$":
             if s.startswith("$$", i):
                 end = _find_math_end(s, i + 2, "$$")
-                out.append(s[i:end + 2] if keep_math else mmark)
+                out.append(s[i:end + 2] if keep_math else carry(math_ph or ph, "math", s[i + 2:end]))
                 i = end + 2
             else:
                 end = _find_math_end(s, i + 1, "$")
-                out.append(s[i:end + 1] if keep_math else mmark)
+                out.append(s[i:end + 1] if keep_math else carry(math_ph or ph, "math", s[i + 1:end]))
                 i = end + 1
             continue
         if c == "~":

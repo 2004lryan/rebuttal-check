@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from .letter import Item, Quote, Ref
 from .manuscript import Manuscript
-from .textnorm import PLACEHOLDER, Fuzzy, Stream, find_closest, find_exact, word_diff, words
+from .textnorm import (PLACEHOLDER, Fuzzy, Hit, Mismatch, Stream, find_closest, find_exact, find_other_values,
+                       word_diff, words)
 
 OK = "ok"
 MISSING = "missing"
@@ -136,6 +138,15 @@ def _qdisplay(q: Quote) -> list[str]:
     return [d for _, d in words(q.match_text)]
 
 
+def _as_written(mismatch: Mismatch, text: str) -> str:
+    """The mismatch with the quoted words as they stand in ``text``: "0.91", not "0 91"."""
+    if len(mismatch.quoted) > 1:
+        m = re.search(r"[^\w\s]?\s?".join(re.escape(w) for w in mismatch.quoted), text)
+        if m:
+            return str(Mismatch((m.group(0),), mismatch.found))
+    return str(mismatch)
+
+
 def _pick(stream: Stream, hits: list[tuple[int, int]], pages: list[tuple[int, int]],
           lines: list[tuple[int, int]], tol: int) -> tuple[int, int]:
     """Of several occurrences, the one that agrees with the cited page and lines, else the nearest."""
@@ -160,6 +171,10 @@ def _locate(stream: Stream, qw: list[tuple[str, str]], settings: Settings,
     hits = find_exact(stream, qw)
     if hits:
         a, b = _pick(stream, hits, pages, lines or [], settings.line_tolerance)
+        return a, b, 1.0
+    others = [(h.start, h.end) for h in find_other_values(stream, qw)]
+    if others:
+        a, b = _pick(stream, others, pages, lines or [], settings.line_tolerance)
         return a, b, 1.0
     qt = [t for t, _ in qw]
     fz = find_closest(stream, qt)
@@ -234,6 +249,15 @@ def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscrip
         # Not word for word in the source (e.g. a reference printed differently), but in the PDF.
         new_spans["pdf"].extend(pdf_hits)
         finding = Finding(OK, f'new text found in the PDF: "{pv}"', i)
+    elif others := find_other_values(stream, qw):
+        spans = [(h.start, h.end) for h in others]
+        new_spans[stream.kind].extend(spans)
+        hits = spans
+        a, b = _pick(stream, spans, pages, lines, settings.line_tolerance)
+        hit: Hit = others[spans.index((a, b))]
+        finding = Finding(WORDING, f'new text "{pv}" is in the manuscript with a different number or citation', i,
+                          closest=stream.snippet(*hit.shown),
+                          differences=[_as_written(m, q.text) for m in hit.mismatches])
     else:
         fz: Fuzzy | None = find_closest(stream, qt)
         if fz and fz.score >= settings.similarity:

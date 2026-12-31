@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Compare the numbers inside formulas and the keys of citations. A quote with `$0.91$` where the manuscript has `$0.84$`, or `\cite{jones2021}` where it has `\cite{smith2009}`, was `ok` and is now `wording differs`, with both values shown. Old text whose formula now has another number is no longer reported as still present.
+- A macro of the authors' own in the running text, such as `\nTrain{}`, may stand for the number or short words that the letter has in its place.
+
 ## 0.1.0 (2026-12-18)
 
 - First release: reads a response letter in LaTeX or Markdown, splits it into reviewer comments and responses, and finds the passages the responses quote as new or removed text, with their page, line and section references.
