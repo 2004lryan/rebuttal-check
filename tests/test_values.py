@@ -397,3 +397,127 @@ def test_other_numbers_are_reported(tmp_path, fmt, quote, source):
 def test_numbers_against_a_pdf(tmp_path, quote, printed, status):
     for sentence in (R, "The rate was set to {}."):
         assert check(tmp_path, sentence.format(quote), None, "markdown", pdf=sentence.format(printed)).status == status
+
+
+M = "The mean error was {} on the unseen cities."
+
+ORDER_AND_POINT = [
+    # A quote, the same passage with another number: in plain text on one side and in a formula on the other.
+    ("0.5", "5"), ("5", "0.5"), ("2.3", "3.2"), ("0.91", "91"), ("1.204", "1204"), ("1204", "1.204"), ("1,500", "1.500"),
+    ("3.0", "3"), ("20", "2.0"), ("(2, 57)", "(57, 2)"), ("[0.12, 0.45]", "[0.45, 0.12]"), ("0.12/0.45", "0.45/0.12"),
+    ("3:1", "1:3"), ("224 by 128", "128 by 224"),
+]
+
+
+@pytest.mark.parametrize("quote,source", ORDER_AND_POINT)
+def test_numbers_are_compared_in_full_and_in_order(tmp_path, quote, source):
+    quoted, written = quote.replace(" by ", r" \times "), source.replace(" by ", r" \times ")
+    for sentence in (M, "{} was the mean error on the unseen cities.", "On the unseen cities the mean error was {}."):
+        for fmt, q, s in [("markdown", quote.replace("by", "\u00d7"), f"${written}$"),
+                          ("latex", f"${quoted}$", source.replace("by", r"$\times$")),
+                          ("latex", f"${quoted}$", f"${written}$")]:
+            assert check(tmp_path, sentence.format(q), sentence.format(s), fmt).status == WORDING, (fmt, q, s)
+            same = s.replace(written, quoted) if "$" in s and written in s else quote.replace("by", r"$\times$")
+            assert check(tmp_path, sentence.format(q), sentence.format(same), fmt).status == OK, (fmt, q, same)
+
+
+def test_old_text_whose_number_was_changed_in_a_formula_is_gone(tmp_path):
+    assert check(tmp_path, None, M.format("$5$"), old=M.format("0.5")).status == OK
+    assert check(tmp_path, None, M.format("$0.5$"), old=M.format("0.5")).status == OLD_PRESENT
+
+
+AT_THE_EDGES = [
+    # (quote, what the manuscript has)
+    ("$p < 0.05$ was the chosen level for all tests.", "$p$ > 0.05 was the chosen level for all tests."),
+    ("$p < 0.05$ was the chosen level for all tests.", "p > 0.05 was the chosen level for all tests."),
+    ("$0.84$ was the mean score for all tests.", "1.84 was the mean score for all tests."),
+    ("$0.84$ was the mean score for all tests.", "10.84 was the mean score for all tests."),
+    (".84 was the mean score for all tests.", "1.84 was the mean score for all tests."),
+    ("84 was the mean score for all tests.", "0.84 was the mean score for all tests."),
+    ("For all tests the mean score was $5$.", "For all tests the mean score was 5.3."),
+    ("For all tests the mean score was 5.", "For all tests the mean score was 5.3."),
+    ("For all tests the mean score was 1.", "For all tests the mean score was 1,204."),
+    ("$R^2 = 0.84$ on the unseen test cities.", "$R^2$ = -0.84 on the unseen test cities."),
+    ("$R^5 = 0.84$ on the unseen test cities.", "$R^2$ = 0.84 on the unseen test cities."),
+    ("-0.84 was the mean change at night.", "0.84 was the mean change at night."),
+    ("$-0.84$ was the mean change at night.", "0.84 was the mean change at night."),
+    ("The model was fitted. -0.84 was the mean change.", "The model was fitted.\n0.84 was the mean change."),
+]
+
+
+@pytest.mark.parametrize("quote,source", AT_THE_EDGES)
+def test_numbers_at_the_edges_of_a_quote_are_compared_in_full(tmp_path, quote, source):
+    for fmt in ("latex", "markdown"):
+        assert check(tmp_path, quote, "\n" + source, fmt).status == WORDING
+        assert check(tmp_path, quote, "\n" + quote, fmt).status == OK
+
+
+def test_another_citation_at_the_start_of_a_quote_is_reported(tmp_path):
+    source = "\\citet{smith2020} used $12$ stations in a single city."
+    for fmt in ("latex", "markdown"):
+        for number in ("12", "$12$"):
+            quote = "\\citet{%s} used " + number + " stations in a single city."
+            assert check(tmp_path, quote % "wong2018", source, fmt).status == WORDING
+            assert check(tmp_path, quote % "smith2020", source, fmt).status == OK
+
+
+SCRIPTS = [
+    # (Markdown, LaTeX in the letter, LaTeX in the manuscript, with another number)
+    ("12 m\u00b2", r"12\,m\textsuperscript{2}", "$12$~m$^2$", "$12$~m$^3$"),
+    ("12 m2", "12 m$^2$", r"$12\,\mathrm{m}^2$", r"$12\,\mathrm{m}^3$"),
+    ("12 m^2", "$12$ m$^2$", r"12 m\textsuperscript{2}", r"12 m\textsuperscript{3}"),
+    ("450 W/m\u00b2", "450 W/m$^2$", r"$450$\,W/m$^2$", r"$450$\,W/m$^3$"),
+    ("1.2 g/cm\u00b3", r"1.2 g/cm\textsuperscript{3}", r"$1.2$\,g/cm$^3$", r"$1.2$\,g/cm$^2$"),
+    ("9.8 m/s\u00b2", "9.8 m/s$^2$", r"$9.8$\,m/s$^2$", r"$9.8$\,m/s$^3$"),
+    ("5 m s\u207b\u00b9", r"5 m\,s\textsuperscript{-1}", r"$5$\,m\,s$^{-1}$", r"$5$\,m\,s$^{-2}$"),
+    ("5% CO\u2082", r"5\% CO\textsubscript{2}", r"$5\%$ CO$_2$", r"$5\%$ CO$_3$"),
+    ("5% H2O", r"5\% H$_2$O", r"$5\%$ H\textsubscript{2}O", r"$5\%$ H\textsubscript{3}O"),
+    ("an R\u00b2 of 0.9", r"an R\textsuperscript{2} of 0.9", "an R$^2$ of $0.9$", "an R$^3$ of $0.9$"),
+    ("2 mM Ca\u00b2\u207a", r"2 mM Ca\textsuperscript{2+}", "$2$ mM Ca$^{2+}$", "$2$ mM Ca$^{3+}$"),
+]
+
+
+@pytest.mark.parametrize("markdown,latex,source,other", SCRIPTS)
+def test_superscripts_and_subscripts_of_units_and_symbols(tmp_path, markdown, latex, source, other):
+    for sentence in ("Every site had {} during the summer.", "During the summer every site had {}.",
+                     "{} were measured at every site in summer."):
+        for fmt, quote in (("markdown", markdown), ("latex", latex)):
+            assert check(tmp_path, sentence.format(quote), sentence.format(source), fmt).status == OK, quote
+            assert check(tmp_path, sentence.format(quote), sentence.format(other), fmt).status != OK, quote
+
+
+@pytest.mark.parametrize("fmt,quote,source", [
+    ("latex", r"The plot had \SI{12}{m^2} in the shade.", "The plot had $12$ m$^2$ in the shade."),
+    ("markdown", "The plot had 5mg/kg in the soil.", r"The plot had \qty{5}{mg/kg} in the soil."),
+    ("markdown", "The plot had 2\u00b9\u2070 cells in total.", r"The plot had 2\textsuperscript{10} cells in total."),
+    ("latex", "The plot had $2^{10}$ cells in total.", r"The plot had 2\textsuperscript{10} cells in total."),
+    ("latex", "The value rose, $t_{28} = 2.1$, in summer.", "The value rose, $t(28) = 2.1$, in summer."),
+    ("markdown", "The value fell to -80 \u00baC in the freezer.", "The value fell to $-80\\,^\\circ$C in the freezer."),
+    ("markdown", "The effect was small (p &lt; .05) in summer.", "The effect was small ($p < 0.05$) in summer."),
+])
+def test_other_notations_of_the_same_value_are_ok(tmp_path, fmt, quote, source):
+    assert check(tmp_path, quote, source, fmt).status == OK
+
+
+@pytest.mark.parametrize("fmt,quote,source", [
+    ("latex", "For all $0 < a < 1$ the sum is finite.", r"For all $0 \leq a < 1$ the sum is finite."),
+    ("markdown", "For all 0 < a < 1 the sum is finite.", r"For all $0 < a \leq 1$ the sum is finite."),
+    ("markdown", "The ratio (95% interval [CI] -0.58 to 0.89) fell.", "The ratio (95\\% interval [CI] $0.58$ to $0.89$) fell."),
+    ("markdown", "The rate was not 12 in the summer.", "The rate was $12$ in the summer."),
+    ("markdown", "The rate was .05 in the summer.", "The rate was 05 in the summer."),
+])
+def test_other_differences_beside_a_formula_are_reported(tmp_path, fmt, quote, source):
+    assert check(tmp_path, quote, source, fmt).status == WORDING
+
+
+@pytest.mark.parametrize("quote,printed,status", [
+    ("$0.5$", "5", WORDING),
+    ("$5$", "0.5", WORDING),
+    ("$2.3$", "3.2", WORDING),
+    ("$1/2$", "1", OK),  # a fraction whose parts are not on one line
+    ("$1/2$", "1/2", OK),
+    (r"$3\times10^{-4}$", "3 \u00d7 10-", OK),  # without the superscript
+    ("3e-4", "3 \u00d7 10-", WORDING),
+])
+def test_full_numbers_against_a_pdf(tmp_path, quote, printed, status):
+    assert check(tmp_path, M.format(quote), None, "markdown", pdf=M.format(printed)).status == status

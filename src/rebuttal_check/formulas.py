@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import lru_cache
+from typing import NamedTuple
 
 from .latex import (_CMD, _DROP, _ENV_ARGS, _KEEP_ONE, _REFS, _RELATION_COMMANDS, _RELATIONS, read_group,
                     read_optional)
@@ -15,7 +16,6 @@ from .latex import (_CMD, _DROP, _ENV_ARGS, _KEEP_ONE, _REFS, _RELATION_COMMANDS
 NUM_CITE = re.compile(r"\[\s*\d+(?:\s*[,;\u2013\u2014-]\s*\d+)*\s*\]")
 
 _THOUSANDS = re.compile(r"[1-9]\d{0,2}(?:(?:\{,\}|\\,|\{\\,\})\d{3})+(?!\d)(?:\.\d+)?")
-_COMMA_THOUSANDS = re.compile(r"[1-9]\d{0,2}(?:,\d{3})+(?!\d)(?:\.\d+)?")
 _DECIMAL_COMMA = re.compile(r"\d+\{,\}\d+")
 _PLAIN = re.compile(r"\d+(?:\.\d+)?|\.\d+")
 # 1e-5, also as 1\mathrm{e}{-5} or 1\text{e-}5
@@ -82,22 +82,17 @@ squared cubed kilogram degreeCelsius added highlight newtext revised lt gt leqq 
 """.split())
 
 
-@dataclass
-class Values:
-    """The numbers of one or more formulas, as canonical decimal strings."""
+class Atom(NamedTuple):
+    """A number, a comparison symbol or a command of unknown meaning, as it stands in a text or a formula."""
 
-    line: list[str] = field(default_factory=list)  # in reading order; fractions included
-    scripts: list[str] = field(default_factory=list)  # subscripts, and superscripts of symbols
-    exponents: list[str] = field(default_factory=list)  # superscripts of numbers: 10^{-5}
-    powers: list[str] = field(default_factory=list)  # the numbers in ``line`` that have an exponent
-    stacked: list[str] = field(default_factory=list)  # the numbers in ``line`` from fractions
-    unknown: Counter = field(default_factory=Counter)  # commands that may print anything
-    relations: list[str] = field(default_factory=list)  # comparison symbols in reading order
-    #: (number, sign, which of the lists above): sign is "-", "" or, for "x-5" and "5-10", "?".
-    signs: list[tuple[str, str, str]] = field(default_factory=list)
-
-    def all(self) -> list[str]:
-        return self.line + self.scripts + self.exponents
+    kind: str  # "number", "relation" or "unknown"
+    text: str  # a decimal number such as "0.05", a symbol or the name of a command
+    sign: str = ""  # of a number: "-", "" or, for "x-5" and "5-10", "?"
+    #: Where a number stands: "" on the line, "part" of a fraction, "factor" of a printed power of ten,
+    #: "power" for the exponent of a number, "script" for a subscript or the superscript of a symbol.
+    role: str = ""
+    #: It may go on the number before it: "group" for the 204 of "1,204", "decimals" for the 5 of "0{,}5".
+    joins: str = ""
 
 
 @dataclass
@@ -135,30 +130,21 @@ def _argument(s: str, i: int) -> tuple[str, int]:
 
 
 @lru_cache(maxsize=None)
-def read_values(src: str, comma_groups: bool = True) -> Values:
-    """The numbers in LaTeX math. ``comma_groups``: read "1,204" as one number, not as a pair.
-
-    The result is shared between calls; do not change it.
-    """
-    v = Values()
-    _scan(src, v, "line", comma_groups, _Before())
-    return v
+def read_atoms(src: str) -> tuple[Atom, ...]:
+    """The numbers, comparisons and unknown commands in LaTeX math, in reading order."""
+    out: list[Atom] = []
+    _scan(src, out, "", _Before())
+    return tuple(out)
 
 
-def _scan(s: str, v: Values, where: str, comma_groups: bool, before: _Before) -> None:
-    def store(value: str) -> None:
-        value = value.replace("{,}", "").replace("{\\,}", "").replace("\\,", "").replace(",", "")
-        value = "0" + value if value.startswith(".") else value
-        if where == "stacked":
-            v.line.append(value)
-            v.stacked.append(value)
-        else:
-            getattr(v, where).append(value)
-        v.signs.append((value, before.sign, where))
+def _scan(s: str, out: list[Atom], role: str, before: _Before) -> None:
+    def store(value: str, joins: str = "") -> None:
+        out.append(Atom("number", "0" + value if value.startswith(".") else value, before.sign, role, joins))
         before.item()
 
     i, n = 0, len(s)
     after_number = False  # is the previous item a number (that a following ^ would raise)?
+    number_end = slash = -1  # where the last number ended; how many atoms there were at a slash right after one
     while i < n:
         c = s[i]
         if c.isdigit() or (c == "." and s[i + 1:i + 2].isdigit()):
@@ -166,65 +152,74 @@ def _scan(s: str, v: Values, where: str, comma_groups: bool, before: _Before) ->
             if factor:
                 i = factor.end()
                 continue
-            m = _THOUSANDS.match(s, i) or (comma_groups and _COMMA_THOUSANDS.match(s, i)) or None
-            if m:
-                value = m.group(0)
-            else:
-                m = _DECIMAL_COMMA.match(s, i)
-                if m:
-                    value = m.group(0).replace("{,}", ".")
-                else:
-                    m = _PLAIN.match(s, i)
-                    if not m:  # a digit of another script
-                        i += 1
-                        continue
-                    value = m.group(0)
-            i = m.end()
+            m = _THOUSANDS.match(s, i) or _DECIMAL_COMMA.match(s, i) or _PLAIN.match(s, i)
+            if not m:  # a digit of another script
+                i += 1
+                continue
+            e = _E_NOTATION.match(s, m.end())
+            if slash == len(out) and role == "":
+                out[-1] = out[-1]._replace(role="part")
+            count = len(out)
+            if m.re is _DECIMAL_COMMA:
+                whole, decimals = m.group(0).split("{,}")
+                store(whole)
+                store(decimals, "decimals")
+            elif not e or m.group(0) != "1":  # 1e-5 is 10^{-5}
+                value = re.sub(r"[{},\\]", "", m.group(0))
+                store(value, "group" if 0 < number_end == i - 1 and c != "." and s[i - 1] == ","
+                      and re.match(r"\d{3}(?!\d)", value) else "")
+            if slash == count and role == "" and count < len(out):
+                out[count] = out[count]._replace(role="part")
+            i = number_end = m.end()
             after_number = True
-            e = _E_NOTATION.match(s, i)
-            if not e or value != "1":  # 1e-5 is 10^{-5}
-                store(value)
             if e:  # 1.2e-5, as in \num{1.2e-5}
                 store("10")
-                v.powers.append("10")
-                power = "".join(e.group("inner", "group", "sign", "digits")[k] or "" for k in range(4))
-                v.exponents.append(re.sub(r"\D", "", power).lstrip("0") or "0")
-                v.signs.append((v.exponents[-1], "-" if re.search("[\u2212-]", power) else "", "exponents"))
-                i = e.end()
+                power = "".join(part or "" for part in e.group("inner", "group", "sign", "digits"))
+                out.append(Atom("number", re.sub(r"\D", "", power).lstrip("0") or "0",
+                                "-" if re.search("[\u2212-]", power) else "", "power"))
+                i = number_end = e.end()
             continue
         if c in "^_":
-            arg, i = _argument(s, i + 1)
-            if c == "_" and after_number and _DEVIATION.match(arg):  # 91.2_{\pm0.3} states the same as 91.2\pm0.3
-                _scan(arg, v, where, comma_groups, _Before())
-                after_number = False
-                continue
-            power = c == "^" and after_number and where in ("line", "stacked")
-            if power and re.search(r"\d", arg):
-                v.powers.append(v.line[-1])
-            _scan(arg, v, "exponents" if power else "scripts", comma_groups, _Before())
+            i, after_number = _scripts(s, i, out, role, after_number)
             continue
         if c == "\\":
             after_number = False
-            i = _command(s, i, v, where, comma_groups, before)
+            i = _command(s, i, out, role, before)
             continue
         relation = _RELATION.match(s, i)
         if relation:
             if not relation.group("arrow"):
-                v.relations.append("\u2260" if relation.group("slashed") else _RELATIONS[relation.group("rel")])
+                out.append(Atom("relation", "\u2260" if relation.group("slashed") else _RELATIONS[relation.group("rel")]))
             before.item(opens=True)
             after_number = False
             i = relation.end()
             continue
         if c not in "{}~ \t\n":
+            if c == "/" and after_number:
+                slash = len(out)
             after_number = False
             if c in _DASHES:
                 before.minus()
             elif c != "|" and c != "$":
-                before.item(opens=c in "([,;:/*+&")
+                before.item(opens=c in "([,;:/*+&\u00b1\u00d7\u00b7")
         i += 1
 
 
-def _command(s: str, i: int, v: Values, where: str, comma_groups: bool, before: _Before) -> int:
+def _scripts(s: str, i: int, out: list[Atom], role: str, after_number: bool) -> tuple[int, bool]:
+    """Read the subscript and superscript at ``i``, the subscript first: x_1^2 is x^2_1."""
+    scripts: dict[str, str] = {}
+    while (m := re.compile(r"\s*([_^])").match(s, i)) and m.group(1) not in scripts:
+        scripts[m.group(1)], i = _argument(s, m.end())
+    for c, arg in sorted(scripts.items(), reverse=True):
+        if c == "_" and after_number and _DEVIATION.match(arg):  # 91.2_{\pm0.3} states the same as 91.2\pm0.3
+            _scan(arg, out, role, _Before())
+        else:
+            raised = c == "^" and after_number and role in ("", "part")
+            _scan(arg, out, "power" if raised else "script", _Before())
+    return i, after_number and "^" not in scripts
+
+
+def _command(s: str, i: int, out: list[Atom], role: str, before: _Before) -> int:
     m = _CMD.match(s, i)
     if not m:
         return i + 1
@@ -233,11 +228,11 @@ def _command(s: str, i: int, v: Values, where: str, comma_groups: bool, before: 
         before.item(opens=True)
         return read_optional(s, j)[1]
     if name in _RELATION_COMMANDS:
-        v.relations.append(_RELATION_COMMANDS[name])
+        out.append(Atom("relation", _RELATION_COMMANDS[name]))
         before.item(opens=True)
         return j
     if name == "not" and (equals := re.compile(r"\s*=").match(s, j)):
-        v.relations.append("\u2260")
+        out.append(Atom("relation", "\u2260"))
         before.item(opens=True)
         return equals.end()
     if name == "begin":
@@ -254,14 +249,14 @@ def _command(s: str, i: int, v: Values, where: str, comma_groups: bool, before: 
     if name in _STACKED:
         for _ in range(_STACKED[name]):
             arg, j = _argument(s, j)
-            _scan(arg, v, "stacked" if where == "line" else where, comma_groups, _Before(sign=before.sign))
+            _scan(arg, out, role or "part", _Before(sign=before.sign))
             before.item()
         return j
     if name in _RANGES:
         _, j = read_optional(s, j)
         for sign in ("", "?"):  # like the dash of 5-10
             arg, j = read_group(s, j)
-            _scan(arg or "", v, where, comma_groups, _Before(sign=sign))
+            _scan(arg or "", out, role, _Before(sign=sign))
         before.item()
         return j
     if name in _KEEP_ONE:
@@ -270,7 +265,7 @@ def _command(s: str, i: int, v: Values, where: str, comma_groups: bool, before: 
         for k in range(count):
             arg, j = read_group(s, j)
             if k == keep:
-                _scan(arg or "", v, where, comma_groups, before)
+                _scan(arg or "", out, role, before)
         return j
     if name in _REFS or name in _DROP or name in _DROP_ARGS:
         count = 1 if name in _REFS else _DROP.get(name, _DROP_ARGS.get(name, 0))
@@ -281,65 +276,104 @@ def _command(s: str, i: int, v: Values, where: str, comma_groups: bool, before: 
         return j
     if name == "sqrt":
         root, j = read_optional(s, j)
-        _scan(root or "", v, "scripts", comma_groups, _Before())
+        _scan(root or "", out, "script", _Before())
         return j
     if name not in _TRANSPARENT:
         before.item(opens=name in _OPENERS or name == "{")
     if len(name) > 1 and name not in _KNOWN:
-        v.unknown[name] += 1
+        out.append(Atom("unknown", name))
     return j
 
 
-@lru_cache(maxsize=None)
-def same_formulas(a: str, b: str) -> bool:
-    """Do two pieces of LaTeX math state the same numbers, with the same signs and comparisons?
-
-    Spacing, "1{,}204" or "1204", ".05" or "0.05", and "1/2" or "\\frac{1}{2}" make no difference.
-    A command that is not known may print any numbers, so then only the numbers of the other side
-    that cannot be missing are compared.
-    """
-    exactly = ";" not in a + b  # not pieced together from several formulas
-    return any(_same(x, y) and symbols_agree(x.relations, x.signs, y.relations, y.signs, minus_is_sign=exactly)
-               for x in (read_values(a), read_values(a, False)) for y in (read_values(b), read_values(b, False)))
-
-
-def _same(a: Values, b: Values) -> bool:
-    more_a, more_b = a.unknown - b.unknown, b.unknown - a.unknown
-    if more_a and more_b:
-        return True
-    if more_a:
-        return not Counter(a.all()) - Counter(b.all())
-    if more_b:
-        return not Counter(b.all()) - Counter(a.all())
-    return a.line == b.line and Counter(a.scripts + a.exponents) == Counter(b.scripts + b.exponents)
-
-
-def symbols_agree(relations_a: list[str], signs_a: list[tuple[str, str, str]], relations_b: list[str],
-                  signs_b: list[tuple[str, str, str]], *, minus_is_sign: bool = False) -> bool:
-    """Are no comparison symbols and no signs of the same number in conflict?
-
-    Symbols that only one side has are not a conflict: they may stand outside the formula or be
-    lost in a PDF. Nor is a minus that may be a hyphen or a range on one side; with
-    ``minus_is_sign``, every minus counts as a sign.
-    """
-    short, long = sorted((relations_a, relations_b), key=len)
-    rest = iter(long)
-    if not all(r in rest for r in short):
-        return False
-    a, b = _count_signs(signs_a, minus_is_sign), _count_signs(signs_b, minus_is_sign)
-    for number in a.keys() & b.keys():
-        for x, y in ((a[number], b[number]), (b[number], a[number])):
-            if x["-"] > y["-"] + y["?"] and y[""] > x[""] + x["?"]:
-                return False
-    return True
-
-
-def _count_signs(signs: list[tuple[str, str, str]], minus_is_sign: bool) -> dict[str, Counter]:
-    out: dict[str, Counter] = {}
-    for number, sign, _ in signs:
-        if number.strip("0."):
-            out.setdefault(number, Counter())["-" if sign and minus_is_sign else sign] += 1
+def _readings(atoms: tuple[Atom, ...], i: int) -> list[tuple[str, int]]:
+    """The values that the number at ``i`` may have, and how many atoms each takes: "1,204" is 1 or 1204."""
+    text = atoms[i].text
+    out = [(text, 1)]
+    for k in range(i + 1, len(atoms)):
+        if atoms[k].joins == "group" and text.isdigit() and text[0] != "0" and (k > i + 1 or len(text) <= 3):
+            text += atoms[k].text
+        elif atoms[k].joins == "decimals" and text.isdigit():
+            text += "." + atoms[k].text
+        else:
+            break
+        out.append((text, k + 1 - i))
     return out
+
+
+@lru_cache(maxsize=None)
+def same_values(quoted: tuple[Atom, ...], found: tuple[Atom, ...], *, strict: bool = False, minus_is_sign: bool = False,
+                more: bool = False, pdf: bool = False, full: bool = False) -> bool:
+    """Do a quote and the manuscript state the same numbers in the same order, with the same signs and comparisons?
+
+    A comparison, a subscript or a superscript of a symbol that only one of them has is no conflict:
+    it may stand outside the formula or be lost in plain text. With ``strict``, for two formulas,
+    the scripts must be the same. A command that is not known may print any numbers. A minus that
+    may be a hyphen or a range is no conflict either, except with ``minus_is_sign``. With ``more``,
+    the manuscript may have more numbers: those of a printed reference.
+
+    A PDF (``pdf``) may have more numbers too, such as misplaced digits, and may lack exponents and
+    the parts of fractions: superscripts are dropped when it is read or run into their base ("210"),
+    and a fraction may be anywhere. With ``full``, it has to show everything.
+    """
+    unknown_a = Counter(x.text for x in quoted if x.kind == "unknown")
+    unknown_b = Counter(x.text for x in found if x.kind == "unknown")
+    if unknown_a - unknown_b and unknown_b - unknown_a:
+        return True
+    a = tuple(x for x in quoted if x.kind != "unknown" or x.text in unknown_a - unknown_b)
+    b = tuple(x for x in found if x.kind != "unknown" or x.text in unknown_b - unknown_a)
+
+    def signs_agree(x: Atom, y: Atom) -> bool:
+        if not x.text.strip("0.") or x.sign == y.sign:
+            return True
+        return bool(x.sign and y.sign) if minus_is_sign else "?" in (x.sign, y.sign)
+
+    def may_lack(x: Atom) -> bool:  # may the other side, which is not a PDF with ``full``, lack this number?
+        return not strict and (x.role == "script" or pdf and x.role == "power")
+
+    # A state is a place in both, and which of them had a comparison and which a script or exponent
+    # passed over since the last number on the line. Passing over one of each is a conflict.
+    stack = [(0, 0, "", "")]
+    seen = set()
+    while stack:
+        state = stack.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        i, j, passed, lowered = state
+        if i == len(a) and j == len(b):
+            return True
+        x = a[i] if i < len(a) else None
+        y = b[j] if j < len(b) else None
+        if x and y and x.kind == y.kind == "number":
+            for value, n in _readings(a, i):
+                for other, m in _readings(b, j):
+                    if value == other and signs_agree(x, y):
+                        low = x.role in ("script", "power") and y.role in ("script", "power")
+                        stack.append((i + n, j + m, passed, lowered) if low else (i + n, j + m, "", ""))
+            if pdf and i + 1 < len(a) and a[i + 1].role == "power" and y.text.startswith(x.text) and signs_agree(x, y):
+                stack.append((i + 1, j + 1, "", ""))
+        if x and y and x.kind == y.kind == "relation" and (
+                x.text == y.text or pdf and {x.text, y.text} == {"=", "\u2260"}):  # some PDFs print only the equals sign
+            stack.append((i + 1, j + 1, passed, lowered))
+        if x:
+            if x.kind == "unknown":
+                stack.append((i + 1, j, passed, lowered))
+            elif x.kind == "relation" and passed != "b" and not full:
+                stack.append((i + 1, j, "a", lowered))
+            elif x.kind == "number" and not full and (pdf and x.role == "part" or may_lack(x) and lowered != "b"):
+                stack.append((i + 1, j, passed, lowered if x.role == "part" else "a"))
+        if y:
+            if y.kind == "unknown":
+                stack.append((i, j + 1, passed, lowered))
+            elif y.kind == "relation" and passed != "a":
+                stack.append((i, j + 1, "b", lowered))
+            elif y.kind == "number" and may_lack(y) and lowered != "a":
+                stack.append((i, j + 1, passed, "b"))
+            elif y.kind == "number" and (more or pdf and y.role not in ("factor", "power", "script")):
+                stack.append((i, j + 1, passed, lowered))
+        if x and y and "unknown" in (x.kind, y.kind):
+            stack.append((i + (y.kind == "unknown"), j + (x.kind == "unknown"), passed, lowered))
+    return False
 
 
 def split_trailing_symbols(formula: str) -> tuple[str, str]:
@@ -361,72 +395,11 @@ def symbols_before(previous: str, gap: str, word: str) -> tuple[str, str]:
     gap = re.sub("[\"'*_`\u2018\u2019\u201c\u201d]", ",", gap)
     gap = re.sub("-{3,}|\u2014", ",", gap)
     uncertain = re.search(f"[{_DASHES}]\\s+$|(?<![{_DASHES}])--$", gap)
-    if re.match(r"\s", gap) and not re.search(r"\d$", previous):
-        previous = ""  # "a change of -0.35"; but "5 -10" may be a range
+    # Nothing before "a change of -0.35" or a new sentence; but "5 -10" may be a range.
+    if apart := re.match(r"[)\]},]*[.!?][)\]},]*\s" if re.search(r"\d$", previous) else r"[)\]},.!?;:%]*\s", gap):
+        previous, gap = "", gap[apart.end() - 1:]
     number = re.match(r"\d*", word).group(0)
-    v = read_values(f"{previous}{gap}{number}")
-    sign = v.signs[-1][1] if number and v.signs else ""
-    return (v.relations[-1] if v.relations else ""), "?" if sign and uncertain else sign
-
-
-def _groups(numbers: list[str] | tuple[str, ...]) -> Counter:
-    """Digit groups of numbers: "1204", "1,204" and "1 204" all give 1 and 204.
-
-    A PDF or a letter in Markdown is compared as words, in which "0.91" is "0" and "91". The
-    zero before a decimal point is left out, as some styles do.
-    """
-    out: Counter = Counter()
-    for number in numbers:
-        for run in re.findall(r"\d+", number):
-            head = len(run) % 3
-            for part in [run[:head]] + [run[k:k + 3] for k in range(head, len(run), 3)]:
-                if part and part != "0":
-                    out[part] += 1
-    return out
-
-
-def formulas_agree_with_words(formulas: str, plain: list[str], *, others: str = "", refs: bool = False) -> bool:
-    """Do ``formulas`` (LaTeX) state the numbers in the words ``plain`` and the formulas ``others``?
-
-    The scripts of symbols may be missing from the words (R for R^2). Bracketed integers may have
-    been removed from the words as a numeric citation. With ``refs``, the words may hold more
-    numbers: those of a printed reference.
-    """
-    return _agree_with_words(formulas, tuple(w for w in plain if any(c.isdigit() for c in w)), others, refs)
-
-
-@lru_cache(maxsize=None)
-def _agree_with_words(formulas: str, plain: tuple[str, ...], others: str, refs: bool) -> bool:
-    found = _groups(plain)
-    fixed = _groups(read_values(others).all())
-    for src in (formulas, NUM_CITE.sub(" ", formulas)):
-        v = read_values(src)
-        need = _groups(v.line + v.exponents)
-        may = need + _groups(v.scripts)
-        if need - (found + fixed):
-            continue
-        if v.unknown or not (fixed if refs else found + fixed) - may:
-            return True
-    return False
-
-
-def formulas_agree_with_pdf(formulas: str, plain: list[str], full: bool = False) -> bool:
-    """Are the numbers of ``formulas`` that a PDF prints on the text line among its words ``plain``?
-
-    Superscripts are dropped when a PDF is read or run into their base ("10-5", "210"), and the
-    parts of a fraction may be anywhere, so these are not compared; with ``full``, they have to be
-    there too.
-    """
-    if "cid" in plain:  # a font without a character map: the digits are unreadable
-        return True
-    found = _groups(plain)
-    if full:
-        return not _groups(read_values(formulas).all()) - found
-    runs = [run for word in plain for run in re.findall(r"\d+", word)]
-    for src in (formulas, NUM_CITE.sub(" ", formulas)):
-        v = read_values(src)
-        loose = Counter(v.stacked)
-        loose += Counter(p for p in v.powers if any(run.startswith(p.split(".")[-1]) for run in runs))
-        if not _groups(list((Counter(v.line) - loose).elements())) - found:
-            return True
-    return False
+    atoms = read_atoms(f"{previous}{gap}{number}")
+    relations = [x.text for x in atoms if x.kind == "relation"]
+    sign = atoms[-1].sign if number and atoms and atoms[-1].kind == "number" else ""
+    return relations[-1] if relations else "", "?" if sign and uncertain else sign

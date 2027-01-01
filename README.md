@@ -235,12 +235,15 @@ a reference next to the quote, all page and line references in the response appl
   Signs and comparison symbols do matter (see below).
 - **Math, citations and cross-references** in a quote (`$...$`, `\cite{}`, `\ref{}`) may stand
   for up to eight words of a PDF or of the source, or more when the formula itself is longer.
-- **Numbers in formulas must agree**: `$0.91$` in the letter does not pass for `$0.84$`, `0.84` or
-  a printed 0.84, also at the start or end of a quote. `1{,}204` and `1204`, `1/2` and
+- **Numbers in formulas must agree**, in full and in order, also with a number in plain text:
+  `$0.91$` in the letter does not pass for `$0.84$`, `0.84` or a printed 0.84, `0.5` does not
+  pass for `$5$`, nor `(2, 57)` for `$(57, 2)$`. `1{,}204` and `1204`, `1/2` and
   `\frac{1}{2}`, `5-10` and `\numrange{5}{10}` are the same there. A command the tool does not
   know, such as your own `\nTrain`, may stand for any number.
-- **Two notations are read as the same number everywhere**, in formulas and in plain text: `.05`
-  and `0.05`; `1e-4`, `10^-4`, `10⁻⁴`, `$10^{-4}$`, `$1\times10^{-4}$` and `\num{1e-4}`.
+- **These notations are the same** in formulas and in plain text: `.05` and `0.05`; `1e-4`,
+  `10^-4`, `10⁻⁴`, `$10^{-4}$`, `$1\times10^{-4}$` and `\num{1e-4}`; `m²`, `m^2`, `m$^2$` and
+  `m\textsuperscript{2}`; `CO₂`, `CO2`, `CO$_2$` and `CO\textsubscript{2}`. Against a PDF, see
+  the limitations.
 - **Signs and comparisons must agree**, in formulas and in plain text: `-0.35` does not pass for
   `0.35`, `$10^{-3}$` for `$10^{3}$`, or `p < 0.05` for `p > 0.05` or `p = 0.05`. `-`, `−` and
   `$-$`, or `<=`, `≤` and `\leq`, are the same symbol. A dash that may be a hyphen or a range
@@ -347,9 +350,15 @@ for result in check_items(items, load(["revised.tex"]), settings=Settings(simila
   and `$A + B$`: letters and the operators between them are not compared.
 - An interval of two integers that no such words introduce, as in "ages [18, 65] were included",
   is ignored like a citation. Decimal numbers in brackets are always compared.
-- Against a PDF, superscripts, subscripts, fractions and bracketed integers such as `$[2, 40]$`
-  are not compared, because PDF text does not show reliably where they belong. Only a power of
-  ten that the text shows, as in `1e-4`, is. Give the LaTeX source as well.
+- Against a PDF, the superscripts, subscripts, fractions and bracketed integers of a formula, such
+  as `$[2, 40]$`, are not compared, because PDF text does not show reliably where they belong. A
+  raised number that the letter has in plain text, such as `m²`, `10⁻⁴` or `3e-4` for a printed
+  3 × 10⁻⁴, is often missing from the PDF text, and the quote is then reported. Give the LaTeX
+  source as well.
+- `--0.84` in LaTeX, with two hyphens for a minus, may be a dash, so it also passes for `0.84`.
+- `$x^2$` passes for `$x_2$`: a superscript and a subscript are not told apart.
+- The keys of cross-references are not compared: `\ref{fig:a}` passes for `\ref{fig:b}`.
+- Units written as commands, such as `\metre\per\second`, are not compared with the letter's.
 - A letter with its own bibliography may use other citation keys than the manuscript for the same
   papers; such quotes are reported as `wording differs` with both keys.
 - Section references are not checked.

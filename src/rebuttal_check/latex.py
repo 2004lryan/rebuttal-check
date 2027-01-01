@@ -76,7 +76,7 @@ _RELATION_COMMANDS = {"lt": "<", "gt": ">", "le": "\u2264", "leq": "\u2264", "le
 
 # The end of the argument of \num{1e-5}; 10 before \textsuperscript{-5}, and that argument.
 _E_NUMBER = re.compile(r"(?:^|\d)\s*[eE][+-]?\d+\s*$")
-_POWER_OF_TEN = re.compile(r"(?<![\d.,])10$")
+_POWER_BASE = re.compile(r"(?<![\d.,])(?:10|2)$")
 _EXPONENT = re.compile(r"\s*\{\s*(?:\$?[-\u2212\u2013+]\$?|\\textminus(?:\s|\{\})*)?\s*\$?\d+\$?\s*\}")
 
 
@@ -318,16 +318,19 @@ def _convert(s: str, ph: str, keep_math: bool = False, ref_ph: str | None = None
             if base in ("num", "SI", "qty"):
                 _, after = read_optional(s, j)
                 number, after = read_group(s, after)
-                if number and _E_NUMBER.search(number):  # \num{e-5} prints 10^{-5}
-                    number = re.sub(r"^\s*(?=[eE])", "1", re.sub(r"(?<=\d)\s+(?=[eE])", "", number))
+                if number and (base != "num" or _E_NUMBER.search(number)):
+                    if _E_NUMBER.search(number):  # \num{e-5} prints 10^{-5}
+                        number = re.sub(r"^\s*(?=[eE])", "1", re.sub(r"(?<=\d)\s+(?=[eE])", "", number))
                     out.append(_convert(number, ph, keep_math, ref_ph, math_ph, notes) + " ")
                     i = after
                     continue
-            if base == "textsuperscript" and _POWER_OF_TEN.search("".join(out[-3:])) and _EXPONENT.match(s, j) \
+            if base == "textsuperscript" and _POWER_BASE.search("".join(out[-3:])) and _EXPONENT.match(s, j) \
                     and "\ue000" <= (math_ph or ph) <= "\ue002":
                 exponent, i = read_group(s, j)
                 out.append(carry(math_ph or ph, "math", f"^{{{(exponent or '').replace('$', '')}}}"))
                 continue
+            if base == "textsuperscript" and out[-1:] in (["."], [","]):
+                out.append("^")  # a citation number after a full stop, not decimals
             # Any other command: drop the name and an optional argument, keep braced text.
             if len(name) > 1:
                 _, j = read_optional(s, j)

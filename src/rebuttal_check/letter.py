@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -371,6 +372,7 @@ def _md_to_text(raw: str, placeholder: str) -> str:
     t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
     t = re.sub(r"<sup>(.*?)</sup>", r"^\1 ", t)
     t = re.sub(r"</?sub>", " ", t)
+    t = html.unescape(t)
     marks: list[str] = []
 
     def stash(kind: str, source: str) -> str:  # out of reach of the Markdown rules below
