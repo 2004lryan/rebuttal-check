@@ -6,4 +6,3 @@ dist/
 *.egg-info/
 .venv/
 .DS_Store
-.claude/

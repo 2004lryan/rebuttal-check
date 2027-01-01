@@ -36,6 +36,9 @@ rebuttal-check = "rebuttal_check.cli:main"
 [tool.hatch.version]
 path = "src/rebuttal_check/__init__.py"
 
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/CHANGELOG.md", "/README.md", "/LICENSE", "/action.yml"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/rebuttal_check"]
 
