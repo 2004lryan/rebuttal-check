@@ -1,4 +1,4 @@
-"""Numbers inside formulas and citation keys must agree, not only the words around them."""
+"""Numbers in formulas, signs, comparisons, intervals and citation keys must agree, not only the words."""
 
 import pytest
 
@@ -148,3 +148,147 @@ def test_old_text_with_another_value_is_gone(tmp_path):
     old = "The accuracy rose to $0.84$ on the held-out set."
     assert check(tmp_path, None, A.format("$0.91$"), old=old).status == OK
     assert check(tmp_path, None, A.format("$0.84$"), old=old).status == OLD_PRESENT
+
+
+E = "The effect was {} in summer."
+CI = "We report a confidence interval of {} in summer."
+
+OTHER_SYMBOLS = [
+    # (letter format, quote, manuscript source)
+    ("latex", E.format("-0.35 degrees (p > 0.05)"), E.format("0.35 degrees (p < 0.05)")),
+    ("markdown", E.format("-0.35 degrees"), E.format("0.35 degrees")),
+    ("markdown", E.format("0.35 degrees"), E.format("-0.35 degrees")),
+    ("markdown", E.format("\u22120.35 degrees"), E.format("$0.35$ degrees")),
+    ("markdown", E.format("0.35 degrees"), E.format("$-0.35$ degrees")),
+    ("markdown", E.format("0.35 degrees"), E.format("$-$0.35 degrees")),
+    ("latex", E.format("$-0.35$ degrees"), E.format("$0.35$ degrees")),
+    ("latex", E.format("$-0.35$ degrees"), E.format("0.35 degrees")),
+    ("latex", E.format(r"$-\frac{1}{2}$"), E.format(r"$\frac{1}{2}$")),
+    ("latex", E.format("$x-1$"), E.format("$x+1$")),
+    ("latex", E.format("$10^{-3}$"), E.format("$10^{3}$")),
+    ("markdown", E.format("10^-3"), E.format("$10^{3}$")),
+    ("markdown", E.format("1.2e-5"), E.format(r"$1.2\times10^{5}$")),
+    ("markdown", E.format("1.2 \u00d7 10\u207b\u2075"), E.format(r"$1.2\times10^{5}$")),
+    ("latex", "The effect in summer was $-0.35$.", "The effect in summer was $0.35$."),
+    ("latex", "$-0.35$ was the effect in summer.", "$0.35$ was the effect in summer."),
+    ("markdown", E.format("significant (p < 0.05)"), E.format("significant (p > 0.05)")),
+    ("markdown", E.format("significant (p < 0.05)"), E.format("significant (p = 0.05)")),
+    ("markdown", E.format("significant (p < 0.05)"), E.format("significant ($p>0.05$)")),
+    ("markdown", E.format("significant (p < 0.05)"), E.format("significant ($p$ $>$ 0.05)")),
+    ("markdown", E.format("significant (p < 0.05)"), E.format("significant ($p >$ 0.05)")),
+    ("markdown", E.format("significant (p \u2264 0.05)"), E.format(r"significant ($p \geq 0.05$)")),
+    ("markdown", E.format("significant (p \u2264 0.05)"), E.format(r"significant ($p \geq$ 0.05)")),
+    ("latex", E.format("significant ($p<0.05$)"), E.format("significant ($p>0.05$)")),
+    ("latex", E.format("significant ($p$ $<$ $0.05$)"), E.format("significant ($p>0.05$)")),
+    ("latex", E.format("significant ($p$ < 0.05)"), E.format("significant ($p > 0.05$)")),
+    ("latex", E.format(r"significant (p \textless{} 0.05)"), E.format("significant (p > 0.05)")),
+    ("latex", E.format(r"larger for $x \le y$"), E.format(r"larger for $x \ge y$")),
+    # No way around the differing symbol by splitting a number or by a neighbouring formula.
+    ("markdown", "The excess was largest (95% CI [0.31, 0.53], p > 0.001) in summer.",
+     "The excess was largest (95\\% CI $[0.31, 0.53]$, $p < 0.001$) in summer."),
+    ("markdown", "For x \u2264 0 and n \u2192 \u221e the estimator converges under mild conditions.",
+     r"For $x \geq 0$ and $n \to \infty$ the estimator converges under mild conditions."),
+    # Two integers in brackets are an interval when the words before them say so.
+    ("latex", CI.format("[12, 15]"), CI.format("[2, 40]")),
+    ("latex", CI.format("[12, 15]"), CI.format("$[2, 40]$")),
+    ("latex", CI.format("$[12, 15]$"), CI.format("[2, 40]")),
+    ("latex", "The confidence interval was $[12, 15]$.", "The confidence interval was [2, 40]."),
+    ("markdown", "All inputs were scaled to [0, 1] before we trained the model.",
+     "All inputs were scaled to [0, 255] before we trained the model."),
+]
+
+SAME_SYMBOLS = [
+    ("markdown", E.format("-0.35 degrees"), E.format("$-0.35$ degrees")),
+    ("markdown", E.format("\u22120.35 degrees"), E.format("$-$0.35 degrees")),
+    ("markdown", E.format("\u20130.35 degrees"), E.format("-0.35 degrees")),
+    ("markdown", E.format("$-$0.35 degrees"), E.format("$-0.35$ degrees")),
+    ("latex", E.format("-0.35 degrees"), E.format(r"$-.35$ degrees")),
+    ("latex", E.format(r"\textminus 0.35 degrees"), E.format("$-0.35$ degrees")),
+    ("latex", E.format("$-0.35$ degrees"), E.format("-$0.35$ degrees")),
+    ("markdown", E.format("-1,204 records"), E.format("$-1{,}204$ records")),
+    ("markdown", E.format("seen in 5-10 stations"), E.format("seen in 5--10 stations")),
+    ("markdown", E.format("seen in 5 - 10 stations"), E.format("seen in $5$--$10$ stations")),
+    ("latex", E.format("seen in $5-10$ stations"), E.format("seen in $5$ to $10$ stations")),
+    ("markdown", E.format("seen in COVID-19 wards"), E.format("seen in COVID 19 wards")),
+    ("markdown", E.format("10^-3"), E.format("$10^{-3}$")),
+    ("markdown", E.format("between -10 and -5"), E.format("between $-10$ and $-5$")),
+    ("markdown", E.format("significant (p<0.05)"), E.format("significant ($p < 0.05$)")),
+    ("markdown", E.format("significant (p < 0.05)"), E.format("significant ($p <$ 0.05)")),
+    ("markdown", E.format("significant ($p$ < 0.05)"), E.format("significant ($p < 0.05$)")),
+    ("markdown", E.format("significant (p <= 0.05)"), E.format(r"significant ($p \leqslant 0.05$)")),
+    ("latex", E.format("significant ($p$ $<$ $0.05$)"), E.format("significant (p < 0.05)")),
+    ("latex", E.format("significant (p < 0.05)"), E.format(r"significant (p \textless{} 0.05)")),
+    ("latex", E.format("below $0.05$"), E.format("below $<0.05$")),
+    ("latex", E.format("at $n = 5$, $k = -3$"), E.format("at $n=5, k=-3$")),
+    ("latex", CI.format("[12, 15]"), CI.format("$[12,15]$")),
+    ("latex", CI.format("$[12, 15]$"), CI.format("[12, 15]")),
+    ("latex", CI.format("[12, 15]"), CI.format("[12,15]")),
+    ("markdown", E.format("significant (p < 0.05)"), E.format(r"significant (\pval{})")),
+    # Citations, whose numbers change when the manuscript does.
+    ("markdown", "The excess grows [3, 5] on calm nights in summer.",
+     "The excess grows [4, 6] on calm nights in summer."),
+    ("markdown", "We use bootstrap confidence intervals [3, 5] on calm nights.",
+     "We use bootstrap confidence intervals [4, 6] on calm nights."),
+    ("markdown", "This covers a wide range of applications [3, 5] on calm nights.",
+     "This covers a wide range of applications [4, 6] on calm nights."),
+]
+
+
+@pytest.mark.parametrize("fmt,quote,source", OTHER_SYMBOLS)
+def test_other_signs_comparisons_and_intervals_are_reported(tmp_path, fmt, quote, source):
+    res = check(tmp_path, quote, source, fmt)
+    assert res.status == WORDING
+    assert res.findings[0].differences
+
+
+@pytest.mark.parametrize("fmt,quote,source", SAME_SYMBOLS)
+def test_same_symbols_written_differently_are_ok(tmp_path, fmt, quote, source):
+    assert check(tmp_path, quote, source, fmt).status == OK
+
+
+def test_the_differing_symbols_are_shown(tmp_path):
+    (f,) = check(tmp_path, E.format("-0.35 degrees (p > 0.05)"), E.format("0.35 degrees (p < 0.05)")).findings
+    assert f.differences == ['"-0.35" -> "0.35"', '"> 0.05" -> "< 0.05"']
+    assert f.closest == "The effect was 0.35 degrees (p < 0.05) in summer"
+
+
+@pytest.mark.parametrize("quote,printed,status", [
+    (E.format("$-0.35$ degrees"), E.format("\u22120.35 degrees"), OK),
+    (E.format("$-0.35$ degrees"), E.format("0.35 degrees"), WORDING),
+    (E.format("-0.35 degrees"), E.format("0.35 degrees"), WORDING),
+    (E.format("significant ($p < 0.05$)"), E.format("significant (p < 0.05)"), OK),
+    (E.format("significant ($p < 0.05$)"), E.format("significant (p > 0.05)"), WORDING),
+    (E.format("significant ($p < 0.05$)"), E.format("significant (p \u00a1 0.05)"), OK),  # "<" in an old font
+    (E.format("$1.2\\times10^{-5}$"), E.format("1.2 \u00d7 10-5"), OK),
+    (CI.format("[12, 15]"), CI.format("[12, 15]"), OK),
+    (CI.format("[12, 15]"), CI.format("[2, 40]"), WORDING),
+])
+def test_symbols_against_a_pdf(tmp_path, quote, printed, status):
+    assert check(tmp_path, quote, None, pdf=printed).status == status
+
+
+@pytest.mark.parametrize("quote,source,printed", [
+    (E.format("$10^{-5}$"), E.format("$10^{5}$"), E.format("105")),
+    (E.format("$10^{-5}$"), E.format("$10^{-6}$"), E.format("10-6")),
+    (E.format(r"$\frac{1}{2}$"), E.format(r"$\frac{1}{3}$"), E.format("1 3")),
+    (E.format("significant (p < 0.05)"), E.format("significant (p > 0.05)"), E.format("significant (p \u00bf 0.05)")),
+])
+def test_a_pdf_that_hides_the_difference_does_not_overrule_the_source(tmp_path, quote, source, printed):
+    assert check(tmp_path, quote, source, pdf=printed).status == WORDING
+
+
+def test_an_interval_broken_across_lines_of_a_pdf(tmp_path):
+    pdf = make_pdf(tmp_path / "paper.pdf", [["We report a confidence interval of", "[12, 15] in summer and p <",
+                                             "0.05 for the change of", "-0.35 degrees in winter."]])
+    for quote, status in [("a confidence interval of [12, 15] in summer and p < 0.05 for the change of -0.35", OK),
+                          ("a confidence interval of [12, 15] in summer and p > 0.05 for the change of -0.35", WORDING),
+                          ("a confidence interval of [12, 15] in summer and p < 0.05 for the change of 0.35", WORDING)]:
+        letter = f'### Comment 1\n> C.\n\nResponse: It now reads: "{quote}"\n'
+        (res,) = check_items(parse_letter(letter, "markdown"), load([str(pdf)]))
+        assert res.status == status, quote
+
+
+def test_old_text_with_another_comparison_is_gone(tmp_path):
+    old = "The effect was significant ($p > 0.05$) in summer."
+    assert check(tmp_path, None, E.format("significant ($p < 0.05$)"), old=old).status == OK
+    assert check(tmp_path, None, E.format("significant ($p > 0.05$)"), old=old).status == OLD_PRESENT

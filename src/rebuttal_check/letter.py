@@ -382,7 +382,7 @@ def _md_to_text(raw: str, placeholder: str) -> str:
     t = t.replace("**", "").replace("__", "").replace("`", "")
     t = re.sub(r"(?<!\w)[*_](?=\S)(.+?)(?<=\S)[*_](?!\w)", r"\1", t)
     t = re.sub(r"^\s{0,3}#{1,6}\s*", "", t, flags=re.M)
-    return re.sub("\ue004(\\d+)\ue005", lambda m: marks[int(m.group(1))], t)
+    return re.sub(" \ue004(\\d+)\ue005 ", lambda m: marks[int(m.group(1))], t)
 
 
 def _strip_wrapping_quotes(s: str) -> str:

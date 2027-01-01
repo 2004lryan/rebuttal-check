@@ -16,7 +16,7 @@ For every reviewer comment it reports one of:
 |---|---|
 | `ok` | The quoted new text is in the manuscript, at the cited page and lines when those could be checked. |
 | `missing` | The quoted new text is not in the manuscript, and nothing close enough is either. |
-| `wording differs` | Not word for word, but a passage at least 80 % similar is; or the words are there with another number in a formula or another citation. The closest passage and the differences are shown. |
+| `wording differs` | Not word for word, but a passage at least 80 % similar is; or the words are there with another number in a formula, another sign or comparison, or another citation. The closest passage and the differences are shown. |
 | `old text still present` | Text the letter says was removed or replaced is still in the manuscript. |
 | `wrong page` | The new text is on a different page than cited, or at different lines (when the PDF has line numbers). |
 | `no response` | The comment has an empty response (or only "TODO", "TBD", ...). |
@@ -232,13 +232,21 @@ a reference next to the quote, all page and line references in the response appl
   `\label`, figures' file names, tables' column specs, TikZ pictures and `\deleted{}` (changes
   package) disappear. Case, punctuation, spacing (including non-breaking and full-width spaces),
   ligatures and accents do not matter, and numeric citations like `[12]` are ignored.
+  Signs and comparison symbols do matter (see below).
 - **Math, citations and cross-references** in a quote (`$...$`, `\cite{}`, `\ref{}`) may stand
   for up to eight words of a PDF or of the source.
 - **Numbers in formulas must agree**: `$0.91$` in the letter does not pass for `$0.84$`, `0.84` or
   a printed 0.84, also at the start or end of a quote. `1{,}204` and `1204`, `.05` and `0.05`,
-  `1/2` and `\frac{1}{2}`, `1.2e-5` and `1.2\times10^{-5}` are the same number. Only the numbers
-  are compared, not the symbols between them. A command the tool does not know, such as your own
-  `\nTrain`, may stand for any number.
+  `1/2` and `\frac{1}{2}`, `1.2e-5` and `1.2\times10^{-5}` are the same number. A command
+  the tool does not know, such as your own `\nTrain`, may stand for any number.
+- **Signs and comparisons must agree**, in formulas and in plain text: `-0.35` does not pass for
+  `0.35`, `$10^{-3}$` for `$10^{3}$`, or `p < 0.05` for `p > 0.05` or `p = 0.05`. `-`, `−` and
+  `$-$`, or `<=`, `≤` and `\leq`, are the same symbol. A dash that may be a hyphen or a range
+  (`5-10`, `COVID-19`) is not taken for a sign, and a comparison that only one side has is not
+  reported.
+- **Intervals**: two integers in brackets are compared when the words before them show that they
+  are values, as in "confidence interval of [12, 15]", "scaled to [0, 1]" or "= [2, 40]".
+  Otherwise they are taken for a citation and ignored.
 - **Citation keys must agree** when the letter and the source both use citation commands:
   `\cite{jones2021}` does not pass for `\cite{smith2009}`. The order of the keys does not matter.
 - **Citations and cross-references in the LaTeX source** (`\citet`, `\citep`, `\ref`, `\autoref`,
@@ -248,7 +256,8 @@ a reference next to the quote, all page and line references in the response appl
   keys contain names and years, so "Jones et al. (2021)" does not pass for `\citet{smith2020}`.
   Math in the source, or a macro of your own without arguments, may stand for up to eight short
   words with the same numbers. When a PDF is given too and
-  the quote is in the PDF word for word, the item is `ok` even if the source did not match.
+  the quote is in the PDF word for word, the item is `ok` even if the source did not match. When
+  the source has the same words with another value, the PDF must show the quoted value itself.
 - **Footnotes**: in the source, footnote text is moved to the end (a PDF prints it at the foot of
   the page), so a quote that runs over a footnote mark still matches; in a PDF, superscript
   footnote marks and citation numbers are ignored.
@@ -332,8 +341,10 @@ for result in check_items(items, load(["revised.tex"]), settings=Settings(simila
   comments that are in the letter are checked.
 - With `--original`, new text that was already in the original manuscript only gets a note; the
   item is not failed for it.
-- In a formula, `$\alpha = 0.05$` and `$\beta = 0.05$`, `$p < 0.05$` and `$p > 0.05$`, or `$0.35$`
-  and `$-0.35$` are not told apart. Neither are signs and comparison symbols in plain text.
+- In a formula, `$\alpha = 0.05$` and `$\beta = 0.05$` are not told apart, and neither are `$A - B$`
+  and `$A + B$`: letters and the operators between them are not compared.
+- An interval of two integers that no such words introduce, as in "ages [18, 65] were included",
+  is ignored like a citation. Decimal numbers in brackets are always compared.
 - Against a PDF, superscripts, subscripts, fractions and bracketed integers such as `$[2, 40]$`
   are not compared, because PDF text does not show reliably where they belong. Give the LaTeX
   source as well.

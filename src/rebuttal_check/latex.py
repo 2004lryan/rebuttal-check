@@ -38,7 +38,7 @@ _SPACE = {",", ";", ":", "!", " ", "\\", "quad", "qquad", "newline", "par", "lin
           "enspace", "thinspace", "\n", "\t", "/"}
 _ESCAPES = {"%": "%", "&": "&", "$": "$", "#": "#", "_": "_", "{": "{", "}": "}",
             "textbackslash": "\\", "ldots": "...", "dots": "...", "textendash": "-",
-            "textemdash": "-", "ss": "ss", "o": "o", "O": "O", "ae": "ae", "AE": "AE",
+            "textemdash": "-", "textminus": "\u2212", "textless": "<", "textgreater": ">", "ss": "ss", "o": "o", "O": "O", "ae": "ae", "AE": "AE",
             "oe": "oe", "OE": "OE", "aa": "a", "AA": "A", "l": "l", "L": "L", "i": "i",
             "j": "j", "S": "", "P": "", "textregistered": "", "texttrademark": "",
             "copyright": "", "LaTeX": "LaTeX", "TeX": "TeX", "-": ""}
@@ -59,6 +59,16 @@ _SKIP_ENVS = {"tikzpicture", "pgfpicture", "comment", "filecontents", "fileconte
 _ENV_ARGS = {"tabular": 1, "tabular*": 2, "tabularx": 2, "tabulary": 2, "array": 1,
              "longtable": 1, "minipage": 1, "wrapfigure": 2, "wraptable": 2, "multicols": 1,
              "multicols*": 1, "tabu": 1, "supertabular": 1, "subfigure": 1, "xltabular": 2}
+
+# Comparison symbols: how they are written -> the symbol they are compared as.
+_RELATIONS = {"<": "<", ">": ">", "=": "=", "==": "=", "<=": "\u2264", "=<": "\u2264", ">=": "\u2265",
+              "<<": "\u226a", ">>": "\u226b", "\u2264": "\u2264", "\u2a7d": "\u2264", "\u2266": "\u2264",
+              "\u2265": "\u2265", "\u2a7e": "\u2265", "\u2267": "\u2265", "\u2260": "\u2260", "\u226a": "\u226a",
+              "\u226b": "\u226b", "\u2248": "\u2248", "\u223c": "\u2248", "\u2243": "\u2248"}
+_RELATION_COMMANDS = {"lt": "<", "gt": ">", "le": "\u2264", "leq": "\u2264", "leqslant": "\u2264", "leqq": "\u2264",
+                      "ge": "\u2265", "geq": "\u2265", "geqslant": "\u2265", "geqq": "\u2265", "ne": "\u2260",
+                      "neq": "\u2260", "ll": "\u226a", "gg": "\u226b", "approx": "\u2248", "sim": "\u2248",
+                      "simeq": "\u2248"}
 
 
 def strip_comments(src: str) -> str:
@@ -170,8 +180,22 @@ def latex_to_text(src: str, placeholder: str = "", keep_math: bool = False, ref_
     return text + ("\n" + "\n".join(notes) if notes else "")
 
 
+def plain_symbol(formula: str) -> str | None:
+    """The character for a formula that is only a minus or a comparison, as in ``$-$0.35``."""
+    formula = formula.strip()
+    if formula in ("-", "\u2212"):
+        return "\u2212"
+    symbol = _RELATION_COMMANDS.get(formula[1:]) if formula.startswith("\\") else _RELATIONS.get(formula)
+    return None if symbol == "\u2248" else symbol
+
+
 def carry(mark: str, kind: str, source: str) -> str:
-    """``mark`` with what it stands for, when it is one of the private-use marks of textnorm."""
+    """``mark`` with what it stands for, when it is one of the private-use marks of textnorm.
+
+    A formula that is only a minus or a comparison is that symbol: ``$-$0.35``, ``p $<$ 0.05``.
+    """
+    if mark and kind == "math" and (symbol := plain_symbol(source)):
+        return symbol
     if not "\ue000" <= mark <= "\ue002":
         return f" {mark} " if mark else " "
     return f" {mark}{kind}:{' '.join(source.split())}\ue003 "

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 
 from .letter import Item, Quote, Ref
 from .manuscript import Manuscript
-from .textnorm import (PLACEHOLDER, Fuzzy, Hit, Mismatch, Stream, find_closest, find_exact, find_other_values,
+from .textnorm import (PLACEHOLDER, Fuzzy, Hit, Stream, Word, find_closest, find_exact, find_other_values,
                        word_diff, words)
 
 OK = "ok"
@@ -126,25 +125,8 @@ def _overlaps(found: list[int], ranges: list[tuple[int, int]], tol: int = 0) -> 
     return any(a - tol <= hi and lo <= b + tol for a, b in ranges)
 
 
-def _qwords(q: Quote) -> list[tuple[str, str]]:
+def _qwords(q: Quote) -> list[Word]:
     return words(q.match_text)
-
-
-def _qtokens(q: Quote) -> list[str]:
-    return [t for t, _ in words(q.match_text)]
-
-
-def _qdisplay(q: Quote) -> list[str]:
-    return [d for _, d in words(q.match_text)]
-
-
-def _as_written(mismatch: Mismatch, text: str) -> str:
-    """The mismatch with the quoted words as they stand in ``text``: "0.91", not "0 91"."""
-    if len(mismatch.quoted) > 1:
-        m = re.search(r"[^\w\s]?\s?".join(re.escape(w) for w in mismatch.quoted), text)
-        if m:
-            return str(Mismatch((m.group(0),), mismatch.found))
-    return str(mismatch)
 
 
 def _pick(stream: Stream, hits: list[tuple[int, int]], pages: list[tuple[int, int]],
@@ -165,7 +147,7 @@ def _pick(stream: Stream, hits: list[tuple[int, int]], pages: list[tuple[int, in
     return min(hits, key=key)
 
 
-def _locate(stream: Stream, qw: list[tuple[str, str]], settings: Settings,
+def _locate(stream: Stream, qw: list[Word], settings: Settings,
             pages: list[tuple[int, int]], lines: list[tuple[int, int]] | None = None):
     """Where the quote is in ``stream``: (start, end, similarity) or None."""
     hits = find_exact(stream, qw)
@@ -176,7 +158,7 @@ def _locate(stream: Stream, qw: list[tuple[str, str]], settings: Settings,
     if others:
         a, b = _pick(stream, others, pages, lines or [], settings.line_tolerance)
         return a, b, 1.0
-    qt = [t for t, _ in qw]
+    qt = [w.norm for w in qw]
     fz = find_closest(stream, qt)
     if fz and fz.score >= settings.similarity:
         return fz.start, fz.end, fz.score
@@ -196,7 +178,7 @@ def _check_item(item: Item, revised: Manuscript, original: Manuscript | None, se
         res.findings.append(Finding(NOT_CHECKABLE, "could not tell the comment from the response; "
                                     "start the response with \"Response:\" or use a reply environment"))
     else:
-        text = " ".join(t for t, _ in words(item.response) if t != PLACEHOLDER)
+        text = " ".join(w.norm for w in words(item.response) if w.norm != PLACEHOLDER)
         if item.no_response_label:
             res.findings.append(Finding(NO_RESPONSE, "the comment has no response (no \"Response:\" label "
                                         "or reply environment before the next comment)"))
@@ -224,7 +206,7 @@ def _check_item(item: Item, revised: Manuscript, original: Manuscript | None, se
 def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscript,
                original: Manuscript | None, settings: Settings, new_spans: dict[str, list[tuple[int, int]]]) -> None:
     qw = _qwords(q)
-    qt = [t for t, _ in qw]
+    qt = [w.norm for w in qw]
     nwords = sum(1 for t in qt if t != PLACEHOLDER)
     pv = _preview(q.text)
     if nwords < settings.min_words:
@@ -241,6 +223,10 @@ def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscrip
     hits = find_exact(stream, qw)
     pdf = revised.pdf
     pdf_hits = find_exact(pdf, qw) if pdf is not None and pdf is not stream else []
+    others = [] if hits else find_other_values(stream, qw)
+    if others and pdf_hits:
+        # The source has another value there: the PDF settles it only if it shows the quoted one.
+        pdf_hits = find_exact(pdf, qw, full=True)
     if hits:
         new_spans[stream.kind].extend(hits)
         new_spans["pdf"].extend(pdf_hits)
@@ -249,15 +235,15 @@ def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscrip
         # Not word for word in the source (e.g. a reference printed differently), but in the PDF.
         new_spans["pdf"].extend(pdf_hits)
         finding = Finding(OK, f'new text found in the PDF: "{pv}"', i)
-    elif others := find_other_values(stream, qw):
+    elif others:
         spans = [(h.start, h.end) for h in others]
         new_spans[stream.kind].extend(spans)
         hits = spans
         a, b = _pick(stream, spans, pages, lines, settings.line_tolerance)
         hit: Hit = others[spans.index((a, b))]
-        finding = Finding(WORDING, f'new text "{pv}" is in the manuscript with a different number or citation', i,
+        finding = Finding(WORDING, f'new text "{pv}" is in the manuscript with a different number, sign or citation', i,
                           closest=stream.snippet(*hit.shown),
-                          differences=[_as_written(m, q.text) for m in hit.mismatches])
+                          differences=[str(m) for m in hit.mismatches])
     else:
         fz: Fuzzy | None = find_closest(stream, qt)
         if fz and fz.score >= settings.similarity:
@@ -265,7 +251,7 @@ def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscrip
             finding = Finding(WORDING, f'new text "{pv}" is not in the manuscript word for word '
                               f"(similarity {fz.score:.2f})", i, closest=stream.snippet(fz.start, fz.end),
                               similarity=fz.score,
-                              differences=word_diff(_qdisplay(q), qt, stream, fz.start, fz.end))
+                              differences=word_diff([w.raw for w in qw], qt, stream, fz.start, fz.end))
         else:
             finding = Finding(MISSING, f'new text not found: "{pv}"', i)
             if fz and fz.score >= 0.5:
@@ -322,7 +308,7 @@ def _check_new(i: int, q: Quote, item: Item, res: ItemResult, revised: Manuscrip
 def _check_old(i: int, q: Quote, res: ItemResult, revised: Manuscript, original: Manuscript | None,
                settings: Settings, new_spans: dict[str, list[tuple[int, int]]]) -> None:
     qw = _qwords(q)
-    qt = [t for t, _ in qw]
+    qt = [w.norm for w in qw]
     nwords = sum(1 for t in qt if t != PLACEHOLDER)
     pv = _preview(q.text)
     if nwords < settings.min_words:

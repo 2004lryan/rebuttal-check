@@ -4,6 +4,10 @@
 
 - Compare the numbers inside formulas and the keys of citations. A quote with `$0.91$` where the manuscript has `$0.84$`, or `\cite{jones2021}` where it has `\cite{smith2009}`, was `ok` and is now `wording differs`, with both values shown. Old text whose formula now has another number is no longer reported as still present.
 - A macro of the authors' own in the running text, such as `\nTrain{}`, may stand for the number or short words that the letter has in its place.
+- Compare signs and comparison symbols, in formulas and in plain text. `-0.35` for `0.35`, `p < 0.05` for `p > 0.05` and `$10^{-3}$` for `$10^{3}$` were `ok` and are now `wording differs`.
+- Compare intervals such as "a confidence interval of [12, 15]", which were ignored as if they were citations.
+- When the source has another value than the quote, a PDF that does not show the value (an exponent, a fraction, an unreadable symbol) no longer makes the item `ok`.
+- The closest passage is shown as it is written, with its punctuation: `0.35` instead of `0 35`.
 
 ## 0.1.0 (2026-12-18)
 
