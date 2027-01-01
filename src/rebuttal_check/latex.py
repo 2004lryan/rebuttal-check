@@ -55,6 +55,15 @@ leavevmode begingroup endgroup bgroup egroup hfill vfill hrulefill dotfill slopp
 onehalfspacing doublespacing balance flushbottom raggedbottom FloatBarrier makeatletter makeatother
 frontmatter mainmatter backmatter listoffigures listoftables printbibliography allowbreak nobreak break
 unskip ignorespaces textdegree textmu textperiodcentered textbullet textasciitilde textquotesingle""".split())
+# Units and prefixes of siunitx that it prints as plain letters.
+_PREFIXES = {"kilo": "k", "milli": "m", "centi": "c", "deci": "d", "hecto": "h", "nano": "n", "pico": "p", "mega": "M",
+             "giga": "G", "tera": "T"}
+_UNITS = {"metre": "m", "meter": "m", "gram": "g", "kilogram": "kg", "second": "s", "minute": "min", "hour": "h",
+          "day": "d", "litre": "L", "liter": "L", "mole": "mol", "molar": "M", "kelvin": "K", "celsius": "\u00b0C",
+          "degreeCelsius": "\u00b0C", "degree": "\u00b0", "percent": "%", "ampere": "A", "volt": "V", "watt": "W",
+          "joule": "J", "electronvolt": "eV", "newton": "N", "pascal": "Pa", "hertz": "Hz", "tesla": "T", "bar": "bar",
+          "hectare": "ha", "tonne": "t", "decibel": "dB"}
+_POWERS = {"square": "^2", "squared": "^2", "cubic": "^3", "cubed": "^3"}
 # Commands outside math whose two arguments are numbers, which print with something between them.
 _NUMBER_PAIRS = {"numrange", "SIrange", "qtyrange", "nicefrac", "sfrac"}
 _SKIP_ENVS = {"tikzpicture", "pgfpicture", "comment", "filecontents", "filecontents*"}
@@ -198,6 +207,28 @@ def plain_symbol(formula: str) -> str | None:
     return None if symbol == "\u2248" else symbol
 
 
+def _unit(source: str, mark: str) -> str:
+    """A unit made of commands, as in ``\\SI{12}{\\square\\metre}``, as plain text.
+
+    One that has a command without plain letters, such as ``\\per``, is ``mark``, which stands for any unit."""
+    names = re.findall(r"\\([A-Za-z]+)", source)
+    if not names or re.sub(r"\\[A-Za-z]+|\s", "", source):
+        return ""
+    out = power = ""
+    for name in names:
+        if name in ("squared", "cubed"):
+            out += _POWERS[name]
+        elif name in _POWERS:
+            power = _POWERS[name]
+        elif name in _PREFIXES:
+            out += _PREFIXES[name]
+        elif name in _UNITS:
+            out, power = out + _UNITS[name] + power, ""
+        else:
+            return carry(mark, "macro", "\\units")
+    return out
+
+
 def carry(mark: str, kind: str, source: str) -> str:
     """``mark`` with what it stands for, when it is one of the private-use marks of textnorm.
 
@@ -326,6 +357,10 @@ def _convert(s: str, ph: str, keep_math: bool = False, ref_ph: str | None = None
                     if _E_NUMBER.search(number):  # \num{e-5} prints 10^{-5}
                         number = re.sub(r"^\s*(?=[eE])", "1", re.sub(r"(?<=\d)\s+(?=[eE])", "", number))
                     out.append(_convert(number, ph, keep_math, ref_ph, math_ph, notes) + " ")
+                    unit, end = read_group(s, after)
+                    if base != "num" and math_ph != "\ue002" and (printed := _unit(unit or "", ph)):
+                        out.append(printed + " ")
+                        after = end
                     i = after
                     continue
             if base == "textsuperscript" and _POWER_BASE.search("".join(out[-3:])) and _EXPONENT.match(s, j) \

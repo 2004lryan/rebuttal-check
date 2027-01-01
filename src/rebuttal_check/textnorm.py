@@ -360,11 +360,13 @@ def _written(words_: list[Word], relation: bool = False) -> str:
     return " ".join(out.replace(_MARK_END, " ").split())
 
 
+@lru_cache(maxsize=None)
 def _length(math: str) -> int:
     """About how many words a formula prints, at most: ".05" may be printed as "0.05", which is two."""
     return len(re.findall(r"\w+|(?<!\d)\.(?=\d)", re.sub(r"\\[A-Za-z]+", " ", math))) + 2
 
 
+@lru_cache(maxsize=None)
 def _reach(math: str) -> int:
     """How many words of a source a formula may stand for: eight, or more when it is longer than that."""
     return max(8, _length(math) + len(re.findall(r"[=<>^_\\]", math)))
@@ -612,6 +614,15 @@ def _hides_number(stream: Stream, quoted: list[Word], k: int, step: int = 1) -> 
     return False
 
 
+def _pair_beside(stream: Stream, pairs: str, k: int) -> bool:
+    """Is the word ``k`` of the source a formula with another interval than the ``pairs`` taken out of the quote there?"""
+    if stream.kind == "pdf" or not pairs or not 0 <= k < len(stream.tokens) or stream.tokens[k] != MATH_MARK:
+        return False
+    shown = _math(stream.display[k]).strip()
+    return bool(_INTEGER_PAIR.fullmatch(shown)) and re.findall(r"\d+", shown) not in [
+        re.findall(r"\d+", x) for x in pairs.split("]")]
+
+
 def _begins_before(stream: Stream, q: list[Word], k: int) -> bool:
     """Does a passage that differs from the quote ``q`` in numbers begin before the macro, symbol or citation ``k``?
 
@@ -672,6 +683,21 @@ def _span_agrees(stream: Stream, ph: Word, a: int, b: int, full: bool = False, s
     return digits and any(_states_same([ph], x, more=more) for x in spans)
 
 
+def _printed_nearby(stream: Stream, ph: Word, k: int) -> bool:
+    """Has the PDF reader put the formula ``ph``, which belongs before the word ``k``, a line or two away?
+
+    It does so with formulas whose symbols come from a font with other measures."""
+    numbers = [x.text.split(".")[0] for x in _formula_atoms(ph.raw, ph.sign) if x.kind == "number"]
+    if not numbers or _cited(ph.raw):
+        return False
+    for i in range(max(k - 40, 0), min(k + 40, len(stream.tokens))):
+        if stream.pages[i] == stream.pages[k] and numbers[0] in re.findall(r"\d+", stream.tokens[i]):
+            for b in range(i + 1, min(i + _length(_math(ph.raw)), len(stream.tokens)) + 1):
+                if _states_same([ph], stream.words(i, b), pdf=True):
+                    return True
+    return False
+
+
 def _edge_mismatch(stream: Stream, ph: Word, pos: int, step: int, full: bool) -> tuple[Mismatch, int] | None:
     """Compare the PLACEHOLDER ``ph`` at the end (``step`` 1) or start (-1) of a quote with the words there.
 
@@ -699,6 +725,9 @@ def _edge_mismatch(stream: Stream, ph: Word, pos: int, step: int, full: bool) ->
         if span == (pos, pos) and t and (toks[b - 1 if step > 0 else a] in _MARKS or (
                 t > 1 and any(c.isdigit() for w in toks[a:b] for c in w))):
             span = (a, b)
+    if stream.kind == "pdf" and not any(c.isdigit() for w in toks[min(pos, pos + step * reach):max(pos, pos + step * reach)]
+                                        for c in w) and _printed_nearby(stream, ph, min(pos, n - 1)):
+        return None
     return _mismatch([ph], stream.words(*span)), span[1] - span[0]
 
 
@@ -865,6 +894,26 @@ def _enough_digits(ph: Word, words_: list[Word]) -> int:
     return len(words_)
 
 
+def _lacks_numbers(ph: Word, words_: list[Word]) -> list[bool]:
+    """For each count of ``words_``: do they lack the digits of a number in ``ph`` that they cannot write otherwise?
+
+    This is quick to tell, and true of most places where a formula is tried."""
+    atoms = _formula_atoms(ph.raw, ph.sign)
+    if any(x.kind == "unknown" for x in atoms):
+        return [False] * (len(words_) + 1)
+    needed = {x.text.replace(".", "").lstrip("0") for x in atoms
+              if x.kind == "number" and x.role in ("", "part") and x.text != "10"}
+    out, digits = [], ""
+    for w in words_:
+        digits += re.sub(r"\D", "", w.before)
+        out.append(not all(x in digits for x in needed))
+        if w.norm == MATH_MARK and _holds(w, "unknown"):
+            needed = set()
+        digits += re.sub(r"\D", "", w.raw if w.norm in _MARKS else w.norm)
+    digits += re.sub(r"\D", "", words_[-1].after) if words_ else ""
+    return [*out, not all(x in digits for x in needed)]
+
+
 def _steps(stream: Stream, q: list[Word], i: int, j: int, full: bool, exact: bool) -> list[_Step]:
     """The ways in which a formula, a citation or a number may match at manuscript word ``i``, quote word ``j``.
 
@@ -878,10 +927,18 @@ def _steps(stream: Stream, q: list[Word], i: int, j: int, full: bool, exact: boo
         longest = min(_reach(formula), n_m - i)
         if stream.kind == "tex":
             longest = _enough_digits(word, stream.words(i, i + longest))
+            lacks = _lacks_numbers(word, stream.words(i, min(i + longest + 1, n_m)))
+        else:
+            lacks = [False] * (longest + 1)
         for t in range(longest, -1, -1):
+            if lacks[t] and exact:
+                continue
             if t and i + t < n_m and _cuts_number(stream.words(i + t - 1, i + t + 1), formula):
                 continue
-            agrees = word.raw == _MARK_DISPLAY[PLACEHOLDER] or _span_agrees(stream, word, i, i + t, full)
+            agrees = word.raw == _MARK_DISPLAY[PLACEHOLDER] or not lacks[t] and _span_agrees(stream, word, i, i + t, full)
+            if not agrees and not t and stream.kind == "pdf" and 0 < j < len(q) - 1 and q[j - 1].norm != PLACEHOLDER \
+                    and i < n_m and q[j + 1].norm == toks[i]:
+                agrees = _printed_nearby(stream, word, i)
             if agrees or not exact:
                 out.append((i + t, j + 1, None if agrees else _mismatch([word], stream.words(i, i + t))))
         if mark and mark.norm == MATH_MARK and _may_print(mark, q, j, j):
@@ -1090,6 +1147,8 @@ def _find(stream: Stream, qwords: list[Word] | list[str], exact: bool, full: boo
             if joint and (hit := _match_with_edges(stream, lead, core, trail, a, full, with_edges)) \
                     and not _begins_before(stream, q, hit.start):
                 hits.append(hit)
+            continue
+        if _pair_beside(stream, core[0].before, a - 1) or _pair_beside(stream, core[-1].after, hit.end):
             continue
         # A number in the formulas that begin the quote is the one before the match.
         before_it = core[0].before or any(_holds(w, "number") for w in lead)

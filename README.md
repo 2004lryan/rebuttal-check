@@ -341,6 +341,8 @@ for result in check_items(items, load(["revised.tex"]), settings=Settings(simila
   differs in wording, can turn a correct item into `wording differs` or even `missing`, because
   the float's words are mixed into the passage. Giving the LaTeX source as well avoids this for
   the text check. Scanned PDFs have no text.
+- PDF text extraction can also put a formula a line or two away from its place. When nothing stands in
+  its place in the PDF, a formula with the same numbers nearby on the page counts as found.
 - Citation keys that carry no names or years (`ref12`) cannot catch a wrong author or year in a
   quote checked against LaTeX source only; give the PDF as well. Conversely, a correct quote
   that names co-authors missing from the key ("Smith and Jones (2020)" for `\citet{smith2020}`)
@@ -366,11 +368,16 @@ for result in check_items(items, load(["revised.tex"]), settings=Settings(simila
   source as well.
 - Numbers, formulas and macros of your own in a row, with no words between them, can be read in more
   than one way; a changed number there may pass.
-- Long quotes with almost no words between the formulas can take minutes to check.
+- Checking takes longer the more formulas there are. On a laptop, 60 quotes against a source of 12,000
+  words take about a second when up to a fifth of the words are numbers, formulas or citations, and 10
+  to 20 seconds when half of them are. Long quotes with almost no words between the formulas can take
+  minutes.
 - `--0.84` in LaTeX, with two hyphens for a minus, may be a dash, so it also passes for `0.84`.
 - `$x^2$` passes for `$x_2$`: a superscript and a subscript are not told apart.
 - The keys of cross-references are not compared: `\ref{fig:a}` passes for `\ref{fig:b}`.
-- Units written as commands, such as `\metre\per\second`, are not compared with the letter's.
+- Units written as commands in the source are not compared with the letter's. In a LaTeX letter,
+  `\SI{12}{\square\metre}` and `\qty{12}{\kilogram}` are read as `12 m^2` and `12 kg`, but a unit with
+  `\per`, a Greek letter or a command the tool does not know may stand for any unit.
 - A letter with its own bibliography may use other citation keys than the manuscript for the same
   papers; such quotes are reported as `wording differs` with both keys.
 - Section references are not checked.

@@ -123,6 +123,34 @@ def _text_lines(obj):
             yield from _text_lines(child)
 
 
+def _rejoin(lines: list[list[_Segment]]) -> list[list[_Segment]]:
+    """Join the pieces of a text line that the PDF reader took for lines of their own, and put elsewhere.
+
+    That happens where a superscript stands above a subscript, as in the symbol for partial eta squared."""
+    def one_row(a: _Segment, b: _Segment) -> bool:
+        return min(a.y1, b.y1) - max(a.y0, b.y0) >= 0.6 * min(a.y1 - a.y0, b.y1 - b.y0)
+
+    def continues(a: _Segment, b: _Segment) -> bool:
+        height = max(a.y1 - a.y0, b.y1 - b.y0)
+        return b.x1 > a.x1 and b.x0 > a.x0 and -0.6 * height <= b.x0 - a.x1 <= 0.4 * height and one_row(a, b)
+
+    after: dict[int, int] = {}
+    for k, line in enumerate(lines):
+        before = [n for n, other in enumerate(lines) if n != k and n not in after and continues(other[-1], line[0])]
+        if before:
+            after[min(before, key=lambda n: (n != k - 1, abs(line[0].x0 - lines[n][-1].x1)))] = k
+    joined: dict[int, list[_Segment]] = {}
+    for k in set(range(len(lines))) - set(after.values()):
+        pieces = [k]
+        while pieces[-1] in after:
+            pieces.append(after[pieces[-1]])
+        # They stand where one of them follows the row they belong to, or else where the first of them was.
+        start = lines[k][0]
+        place = [n for n in pieces[1:] if n and one_row(lines[n - 1][-1], start) and lines[n - 1][-1].x1 <= start.x0]
+        joined[min(place or pieces)] = [seg for n in pieces for seg in lines[n]]
+    return [joined[k] for k in sorted(joined)]
+
+
 _NUMBER = re.compile(r"^\s*(\d{1,5})\s*$")
 
 
@@ -303,8 +331,7 @@ def load_pdf(path: str) -> Stream:
     per_page = []
     for layout in pages:
         ordered: list[tuple[_Segment, bool]] = []  # (segment, is a number standing alone in its line)
-        for line in _text_lines(layout):
-            segs = _segments(line)
+        for segs in _rejoin([segs for line in _text_lines(layout) if (segs := _segments(line))]):
             for seg in segs:
                 ordered.append((seg, bool(_NUMBER.match(seg.text)) and len(segs) == 1))
         per_page.append(ordered)

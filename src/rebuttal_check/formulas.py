@@ -403,4 +403,6 @@ def symbols_before(previous: str, gap: str, word: str) -> tuple[str, str]:
     atoms = read_atoms(f"{previous}{gap}{number}")
     relations = [x.text for x in atoms if x.kind == "relation"]
     sign = atoms[-1].sign if number and atoms and atoms[-1].kind == "number" else ""
+    if sign == "?" and re.search(r"\s\u2212$", gap):  # "5 -10" may be a range, a minus sign there is not
+        return relations[-1] if relations else "", "-"
     return relations[-1] if relations else "", "?" if sign and uncertain else sign

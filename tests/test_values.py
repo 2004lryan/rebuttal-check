@@ -653,3 +653,98 @@ def test_a_number_command_with_an_uncertainty_and_an_exponent(tmp_path):
     assert check(tmp_path, quote, source).status == OK
     assert check(tmp_path, source, quote).status == OK
     assert check(tmp_path, quote, source.replace("-4", "-5")).status == WORDING
+
+
+UNITS = [r"12 m$^2$", r"$12$\,m$^2$", r"$12\,\mathrm{m}^2$", r"\SI{12}{\metre\squared}", r"\qty{12}{\square\metre}"]
+
+
+@pytest.mark.parametrize("sentence", ["{} of leaf area was measured for each of the trees.",
+                                      "{} ($n = 9$) of leaf area was measured for each of the trees.",
+                                      "A total of {} of leaf area was measured for each of the trees.",
+                                      "The leaf area measured for each of the trees was {}."])
+def test_units_written_as_commands_in_the_letter(tmp_path, sentence):
+    for quote in UNITS[3:]:
+        for source in UNITS:
+            res = check(tmp_path, sentence.replace("{}", quote), sentence.replace("{}", source))
+            assert res.status == OK, (quote, source, res.findings[0].differences)
+        for source in UNITS:
+            res = check(tmp_path, sentence.replace("{}", quote), sentence.replace("{}", source.replace("12", "13")))
+            assert res.status == WORDING, (quote, source)
+
+
+@pytest.mark.parametrize("quote,source,status", [
+    (r"\SI{12}{\kilogram} of dry leaves was measured for each tree.", "12 kg of dry leaves was measured for each tree.", OK),
+    (r"\SI{12}{\kilogram} of dry leaves was measured for each tree.", "12 g of dry leaves was measured for each tree.", WORDING),
+    (r"\SI{5}{\milli\metre} of rain fell on each of the days.", "5 mm of rain fell on each of the days.", OK),
+    (r"A wind of \SI{5}{\metre\per\second} blew on each of the days.",
+     r"A wind of \SI{5}{\metre\per\second} blew on each of the days.", OK),
+    # Units without plain letters are not compared, but the numbers beside them are.
+    (r"\SI{5}{\metre\per\second} of wind blew on each of the days.",
+     r"5~m\,s$^{-1}$ of wind blew on each of the days.", OK),
+    (r"On each of the days blew a wind of \SI{5}{\kilo\ohm}.", r"On each of the days blew a wind of 5~k$\Omega$.", OK),
+    (r"A wind of \SI{5}{\metre\per\second} blew at 12 of the sites.",
+     "A wind of 5~m/s blew at 13 of the sites.", WORDING),
+    (r"A wind of \SI{5}{\metre\per\second} blew on each of the days.",
+     "A wind of 6~m/s blew on each of the days.", WORDING),
+])
+def test_other_units_written_as_commands(tmp_path, quote, source, status):
+    assert check(tmp_path, quote, source).status == status
+
+
+def test_a_minus_after_another_number(tmp_path):
+    quote = r"The values were \num{8.81e-3} $-$3.41 in both of the two groups."
+    source = r"The values were $8.81\times10^{-3}$ {} in both of the two groups."
+    assert check(tmp_path, quote, source.replace("{}", "$-3.41$", 1)).status == OK
+    assert check(tmp_path, quote, source.replace("{}", "$3.41$", 1)).status == WORDING
+
+
+@pytest.mark.parametrize("source,status", [("[2, 728]", OK), ("[2, $728$]", OK), ("$[2, 728]$", OK),
+                                           ("[7, $728$]", WORDING), ("$[2, 729]$", WORDING)])
+def test_an_interval_at_an_edge_of_a_quote(tmp_path, source, status):
+    for sentence in ("{} were the two values returned by the search in each run.",
+                     "The search returned two values in each of the runs, namely {}."):
+        assert check(tmp_path, sentence.replace("{}", "[2, 728]"), sentence.replace("{}", source)).status == status
+
+
+def test_two_intervals_at_the_start_of_a_quote(tmp_path):
+    quote = "[625, 156]; [381, 458] were the values returned by the search in each run."
+    assert check(tmp_path, quote, quote.replace("[625, 156]", "[$625$, $156$]")).status == OK
+    assert check(tmp_path, quote, quote.replace("[625, 156]", "$[625, 157]$")).status == WORDING
+
+
+def test_a_superscript_above_a_subscript_does_not_break_the_line_of_a_pdf(tmp_path):
+    from reportlab.pdfgen import canvas
+
+    c = canvas.Canvas(str(tmp_path / "paper.pdf"))
+    x = 72
+    # As pdflatex prints $\eta_p^2$: the PDF reader takes "p = .14) in both of the" for the line after the next.
+    for text, size, rise, back in (("The model fitted the data well (F(1, 46) = 7.31, N", 11, 0, 0), ("2", 8, 4, 0),
+                                   ("p", 8, -3, 1), (" = .14) in both of the", 11, 0, 0)):
+        c.setFont("Helvetica", size)
+        x -= back * c.stringWidth("2", "Helvetica", 8)
+        c.drawString(x, 720 + rise, text)
+        x += c.stringWidth(text, "Helvetica", size)
+    c.setFont("Helvetica", 11)
+    c.drawString(72, 706, "cities. Another plain sentence follows here to fill the line of the page.")
+    c.save()
+    quote = "The model fitted the data well ($F(1,46) = 7.31$, $N_p^2$ = .14) in both of the cities."
+
+    def status(text):
+        letter = f"\\begin{{comment}}C.\\end{{comment}}\n\\begin{{reply}}\nIt now reads: ``{text}''\n\\end{{reply}}\n"
+        (res,) = check_items(parse_letter(letter, "latex"), load([str(tmp_path / "paper.pdf")]))
+        return res.status
+
+    assert status(quote) == OK
+    assert status(quote.replace("$N_p^2$ = .14", "$N_p^2 = .14$")) == OK
+    assert status(quote.replace(".14", ".41")) != OK
+    assert status(quote.replace("7.31", "7.13")) != OK
+
+
+@pytest.mark.parametrize("quote", ["Each curve was measured on a fine grid {} for a total of some hours in the day.",
+                                   "Each curve was measured on a fine grid {}."])
+def test_a_formula_that_the_pdf_reader_puts_on_another_line(tmp_path, quote):
+    printed = "Each curve was measured on a fine grid for a total of some hours in the day. G \u2265 3."
+    assert check(tmp_path, quote.replace("{}", "$G \\geq 3$"), None, pdf=printed).status == OK
+    assert check(tmp_path, quote.replace("{}", "$G \\geq 4$"), None, pdf=printed).status == WORDING
+    in_place = "Each curve was measured on a fine grid G = 5 for a total of some hours in the day. G = 3."
+    assert check(tmp_path, quote.replace("{}", "$G = 3$"), None, pdf=in_place).status == WORDING

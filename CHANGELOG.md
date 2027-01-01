@@ -9,6 +9,8 @@
 - Compare the second of two citations in a sentence, and a number between the start of a quote and a citation or cross-reference. `\citet{a} and \citet{b}` for `\citet{a} and \citet{c}`, and `In 2019, \citet{a}` for `In 2018, \citet{a}`, were `ok` and are now `wording differs`.
 - Accept the same value in another notation, also outside formulas: `p < .05` for `p < 0.05`; `1e-4` for `10^-4`, `10⁻⁴`, `$10^{-4}$`, `$1\times10^{-4}$` or `\num{1e-4}`; `m²` for `m^2`, `m$^2$` or `m\textsuperscript{2}`; `CO₂` for `CO$_2$`. Many of these were `wording differs`.
 - Accept `5 mg` for `\qty{5}{mg}`, `&lt;` for `<` in Markdown letters, and the ordinal sign `º` for a degree sign.
+- Read units of siunitx in a LaTeX letter: `\SI{12}{\metre\squared}` is `12 m^2`. They were left out, and a source with `12 m$^2$` was `wording differs`.
+- Put the pieces of a PDF line back together when a superscript above a subscript, as in `$\eta_p^2$`, splits it. Such quotes were `missing`.
 - Read both numbers of `\numrange{5}{10}`, `\SIrange`, `\qtyrange`, `\nicefrac` and `\sfrac` in the running text. They were run together as `510`.
 - Compare intervals such as "a confidence interval of [12, 15]", which were ignored as if they were citations.
 - When the source has another value than the quote, a PDF that does not show the value (an exponent, a fraction, an unreadable symbol) no longer makes the item `ok`.
