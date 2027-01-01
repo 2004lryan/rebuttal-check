@@ -389,7 +389,8 @@ def symbols_before(previous: str, gap: str, word: str) -> tuple[str, str]:
     ``gap`` is the text between it and the ``previous`` word. The sign is "-", "" or, when a dash
     there may also be a hyphen, a range or a subtraction, "?".
     """
-    gap = gap.replace("\u207b", "^-").replace("~", "\u223c").replace("!=", "\u2260")
+    gap = gap.replace("\u207b", "^-").replace("!=", "\u2260")
+    gap = gap.replace("~", "\u223c" if word[:1].isdigit() else " ")  # "5~m" has a space of LaTeX
     gap = re.sub("[$\u20ac\u00a3\u00a5\\\\]", "", unicodedata.normalize("NFKC", gap))
     gap = gap.replace("{", "")  # "10^{-4}" outside a formula
     gap = re.sub("[\"'*_`\u2018\u2019\u201c\u201d]", ",", gap)

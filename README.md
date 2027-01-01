@@ -235,25 +235,32 @@ a reference next to the quote, all page and line references in the response appl
   Signs and comparison symbols do matter (see below).
 - **Math, citations and cross-references** in a quote (`$...$`, `\cite{}`, `\ref{}`) may stand
   for up to eight words of a PDF or of the source, or more when the formula itself is longer.
-- **Numbers in formulas must agree**, in full and in order, also with a number in plain text:
+- **Numbers in formulas are compared** in full and in order, also with a number in plain text:
   `$0.91$` in the letter does not pass for `$0.84$`, `0.84` or a printed 0.84, `0.5` does not
   pass for `$5$`, nor `(2, 57)` for `$(57, 2)$`. `1{,}204` and `1204`, `1/2` and
-  `\frac{1}{2}`, `5-10` and `\numrange{5}{10}` are the same there. A command the tool does not
-  know, such as your own `\nTrain`, may stand for any number.
+  `\frac{1}{2}`, `5-10` and `\numrange{5}{10}` are the same there. It does not matter which part is
+  a formula: `$R^2$ = 0.81` is the same as `$R^2 = 0.81$`. A command the tool does not know, such
+  as your own `\nTrain`, may stand for any number that only the letter has: "on 500 images" passes
+  for `on \nTrain{} images`, but "We used 12 CNN models" not for `We used 15 \cnn{} models`. The
+  limitations list what is not compared.
 - **These notations are the same** in formulas and in plain text: `.05` and `0.05`; `1e-4`,
   `10^-4`, `10⁻⁴`, `$10^{-4}$`, `$1\times10^{-4}$` and `\num{1e-4}`; `m²`, `m^2`, `m$^2$` and
   `m\textsuperscript{2}`; `CO₂`, `CO2`, `CO$_2$` and `CO\textsubscript{2}`. Against a PDF, see
   the limitations.
-- **Signs and comparisons must agree**, in formulas and in plain text: `-0.35` does not pass for
+- **Signs and comparisons are compared**, in formulas and in plain text: `-0.35` does not pass for
   `0.35`, `$10^{-3}$` for `$10^{3}$`, or `p < 0.05` for `p > 0.05` or `p = 0.05`. `-`, `−` and
   `$-$`, or `<=`, `≤` and `\leq`, are the same symbol. A dash that may be a hyphen or a range
   (`5-10`, `COVID-19`) is not taken for a sign, and a comparison that only one side has is not
-  reported.
+  reported. In a range joined by a dash, the sign of the upper bound is therefore not compared:
+  `$-4.6$--$0.4$` passes for `$-4.6$--$-0.4$`. Write "to" or brackets, as in `$-4.6$ to $-0.4$`.
 - **Intervals**: two integers in brackets are compared when the words before them show that they
   are values, as in "confidence interval of [12, 15]", "scaled to [0, 1]" or "= [2, 40]".
   Otherwise they are taken for a citation and ignored.
-- **Citation keys must agree** when the letter and the source both use citation commands:
-  `\cite{jones2021}` does not pass for `\cite{smith2009}`. The order of the keys does not matter.
+- **Citation keys are compared** when the letter and the source both have a citation command at the
+  same place: `\cite{jones2021}` does not pass for `\cite{smith2009}`. The order of the keys does
+  not matter. Another key may go unnoticed when a symbol such as `$\alpha$` or a macro of your own
+  stands a few short words from the citation, and when a PDF is given too (see the next item). A
+  citation that only one side has is not reported, nor is another page in `\cite[p. 5]{}`.
 - **Citations and cross-references in the LaTeX source** (`\citet`, `\citep`, `\ref`, `\autoref`,
   `\cref`, ...) may stand for up to eight words of a quote that look like their printed form:
   "Figure 1", "Section 2", "Eq. 3" for a cross-reference; author names, "et al.", "and" and
@@ -262,7 +269,8 @@ a reference next to the quote, all page and line references in the response appl
   Math in the source, or a macro of your own without arguments, may stand for up to eight short
   words with the same numbers. When a PDF is given too and
   the quote is in the PDF word for word, the item is `ok` even if the source did not match. When
-  the source has the same words with another value, the PDF must show the quoted value itself.
+  the source has the same words with another value, the PDF must show the quoted value itself;
+  a citation key never shows there, so another key passes.
 - **Footnotes**: in the source, footnote text is moved to the end (a PDF prints it at the foot of
   the page), so a quote that runs over a footnote mark still matches; in a PDF, superscript
   footnote marks and citation numbers are ignored.
@@ -349,12 +357,16 @@ for result in check_items(items, load(["revised.tex"]), settings=Settings(simila
 - In a formula, `$\alpha = 0.05$` and `$\beta = 0.05$` are not told apart, and neither are `$A - B$`
   and `$A + B$`: letters and the operators between them are not compared.
 - An interval of two integers that no such words introduce, as in "ages [18, 65] were included",
-  is ignored like a citation. Decimal numbers in brackets are always compared.
+  is ignored like a citation when neither side writes it as a formula. Decimal numbers in brackets
+  are compared.
 - Against a PDF, the superscripts, subscripts, fractions and bracketed integers of a formula, such
   as `$[2, 40]$`, are not compared, because PDF text does not show reliably where they belong. A
   raised number that the letter has in plain text, such as `m²`, `10⁻⁴` or `3e-4` for a printed
   3 × 10⁻⁴, is often missing from the PDF text, and the quote is then reported. Give the LaTeX
   source as well.
+- Numbers, formulas and macros of your own in a row, with no words between them, can be read in more
+  than one way; a changed number there may pass.
+- Long quotes with almost no words between the formulas can take minutes to check.
 - `--0.84` in LaTeX, with two hyphens for a minus, may be a dash, so it also passes for `0.84`.
 - `$x^2$` passes for `$x_2$`: a superscript and a subscript are not told apart.
 - The keys of cross-references are not compared: `\ref{fig:a}` passes for `\ref{fig:b}`.

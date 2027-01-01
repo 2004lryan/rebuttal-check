@@ -1,5 +1,7 @@
 """Numbers in formulas, signs, comparisons, intervals and citation keys must agree, not only the words."""
 
+import itertools
+
 import pytest
 
 from fixtures import make_pdf
@@ -521,3 +523,133 @@ def test_other_differences_beside_a_formula_are_reported(tmp_path, fmt, quote, s
 ])
 def test_full_numbers_against_a_pdf(tmp_path, quote, printed, status):
     assert check(tmp_path, M.format(quote), None, "markdown", pdf=M.format(printed)).status == status
+
+
+# One list of results, divided into formulas and text in every usual way.
+DIVISIONS = [
+    ("$p < 0.001$", "$p$ $<$ $0.001$", "$p <$ 0.001", "p < 0.001"),
+    ("$R^2 = 0.81$", "$R^2$ = 0.81", "$R^2 =$ 0.81", "$R^2$ $=$ $0.81$"),
+    (r"$45\,\mathrm{m}^2$", "45~m$^2$", r"45~$\mathrm{m^2}$", r"$45\,\mathrm{m^2}$"),
+]
+LISTS = ["The model fitted well (" + ", ".join(x) + r") \citep{lee2020} in both of the cities."
+         for x in itertools.product(*DIVISIONS)]
+LISTS.append(r"The model fitted well ($p < 0.001, R^2 = 0.81, 45\,\mathrm{m}^2$) \citep{lee2020} in both of the cities.")
+
+
+@pytest.mark.parametrize("fmt", ["latex", "markdown"])
+def test_neighbouring_formulas_divided_in_other_places_are_ok(tmp_path, fmt):
+    for known in (LISTS[0], LISTS[21], LISTS[-1]):
+        for other in LISTS:
+            for quote, source in ((known, other), (other, known)):
+                res = check(tmp_path, quote, source, fmt)
+                assert res.status == OK, (quote, source, res.findings[0].differences)
+
+
+@pytest.mark.parametrize("changed", [("0.001", "0.002"), ("0.81", "0.87"), ("45", "46"), ("<", ">"), ("lee2020", "kim2021")])
+def test_another_value_among_neighbouring_formulas_is_reported(tmp_path, changed):
+    for known in (LISTS[0], LISTS[-1]):
+        for other in LISTS[::3]:
+            for quote, source in ((known, other.replace(*changed)), (other, known.replace(*changed))):
+                assert check(tmp_path, quote, source).status == WORDING, (quote, source)
+
+
+@pytest.mark.parametrize("quote,source", [
+    (r"We used Adam with $\beta_1 = 0.9$, $\beta_2$ = 0.999 and a batch size of 32.",
+     r"We used Adam with $\beta_1 = 0.9$, $\beta_2 = 0.999$ and a batch size of 32."),
+    (r"Levels of CO$_2$ \citep{lee2020} have risen in every decade.",
+     r"Levels of $\mathrm{CO_2}$ \citep{lee2020} have risen in every decade."),
+    (r"The flux was 3.5~W\,m$^{-2}$ \citep{lee2020} higher in the city.",
+     r"The flux was $3.5$~W\,m$^{-2}$ \citep{lee2020} higher in the city."),
+    (r"The sum $x$ = $3, y$ = 4 holds for all of the cities.", "The sum $x = 3$, $y = 4$ holds for all of the cities."),
+    # At the start and at the end.
+    (r"$5\,\mathrm{m}^2$, $n$ = 12 was the size of all of the plots.", "5~m$^2, n = 12$ was the size of all of the plots."),
+    (r"The fit was good in all of the cities, CO$_2$ \citep{lee2020}.",
+     r"The fit was good in all of the cities, $\mathrm{CO_2}$ \citep{lee2020}."),
+    # An interval that is a formula on one side only, or in part.
+    ("The scores had a mean of 5 [$3$, $7$], $p = 0.04$, in all groups.",
+     "The scores had a mean of 5 [3, 7], $p = 0.04$, in all groups."),
+    ("The scores had a mean of 5~m$^2$, [3, 7] in all groups.", r"The scores had a mean of $5\,\mathrm{m}^2, [3, 7]$ in all groups."),
+])
+def test_formulas_divided_in_other_places_are_ok(tmp_path, quote, source):
+    for a, b in ((quote, source), (source, quote)):
+        for fmt in ("latex", "markdown"):
+            res = check(tmp_path, a, b, fmt)
+            assert res.status == OK, (fmt, a, b, res.findings[0].differences)
+
+
+BESIDE_A_MACRO = [
+    # (letter format, the quote, and the source with another value at {})
+    ("latex", r"We used 12 \ours{} models in each of the cities.", r"We used {} \ours{} models in each of the cities.", "12", "15"),
+    ("latex", r"We used $12$ \ours{} models in each of the cities.", r"We used {} \ours{} models in each of the cities.", "12", "15"),
+    ("latex", r"The AUC of 0.84 for \ours{} is higher than before.", r"The AUC of {} for \ours{} is higher than before.", "0.84", "0.91"),
+    ("latex", r"The AUC of 0.84 for \ours{} is higher than before.", r"The AUC of {} for \ours{} is higher than before.", "$0.84$", "$0.91$"),
+    ("markdown", "We used 12 CNN models in each of the cities.", r"We used {} \cnn{} models in each of the cities.", "12", "15"),
+    ("latex", r"$\beta =$ 80 \ours{} models in each of the cities.", r"$\beta =$ {} \ours{} models in each of the cities.", "80", "86"),
+    ("markdown", "In each of the cities we compared it with CNN 12.", r"In each of the cities we compared it with \cnn{} {}.", "12", "15"),
+    ("markdown", "In each of the cities we ran CNN for 12 h.", r"In each of the cities we ran \cnn{} for {} h.", "12", "15"),
+    ("latex", r"In the cities we ran \ours{} $x = 1$, $y$ = 2 for a day.", r"In the cities we ran \ours{} $x = {}$, $y = 2$ for a day.", "1", "3"),
+    # Beside a citation or cross-reference.
+    ("latex", r"In 2019, \citet{lee2020} reported the same effect.", r"In {}, \citet{lee2020} reported the same effect.", "2019", "2018"),
+    ("markdown", "Table 2 and Figure 3 show the mean error for each site.",
+     r"Table {} and Figure~\ref{fig:a} show the mean error for each site.", "2", "4"),
+    ("latex", r"The r $>$ 67 \citep{lee2020} holds in all of the cities.", r"The $r{}$ 67 \citep{lee2020} holds in all of the cities.", ">", "="),
+]
+
+
+@pytest.mark.parametrize("fmt,quote,source,same,other", BESIDE_A_MACRO)
+def test_numbers_beside_a_macro_or_citation_are_compared(tmp_path, fmt, quote, source, same, other):
+    fill = source.replace("{}", "\0").replace("\\ours\0", "\\ours{}").replace("\\cnn\0", "\\cnn{}")
+    assert check(tmp_path, quote, fill.replace("\0", same), fmt).status == OK
+    assert check(tmp_path, quote, fill.replace("\0", other), fmt).status == WORDING
+
+
+@pytest.mark.parametrize("fmt,quote,source", [
+    ("markdown", "CNN with 12 layers was trained in each of the cities.", r"The rate was 15. \cnn{} with 12 layers was trained in each of the cities."),
+    ("markdown", "Net 4 models were trained in each of the cities.", r"It began in 2019. \net{} models were trained in each of the cities."),
+    ("markdown", "In each of the cities we trained 12 models for a day.", r"In each of the cities we trained \nmodels{} models for a day."),
+    ("latex", r"The accuracy was 84.2 $\pm$ 0.3 on the held-out set.", r"The accuracy was \best{} on the held-out set."),
+    ("latex", r"The accuracy was $84.2 \pm 0.3$ on the held-out set.", r"The accuracy was \best{} $\pm$ 0.3 on the held-out set."),
+])
+def test_a_macro_may_print_numbers_that_the_words_beside_it_lack(tmp_path, fmt, quote, source):
+    assert check(tmp_path, quote, source, fmt).status == OK
+
+
+@pytest.mark.parametrize("quote,source", [
+    (r"This was shown by \citet{lee2020} and \citet{kim2021} for other cities.",
+     r"This was shown by \citet{lee2020} and \citet{diaz2011} for other cities."),
+    (r"We compare our model with \cnn{} \citep{kim2021} on both of the tasks.",
+     r"We compare our model with \cnn{} \citep{diaz2011} on both of the tasks."),
+    (r"We use the learning rate $\eta$ \citep{kim2021} for all of the runs.",
+     r"We use the learning rate $\eta$ \citep{diaz2011} for all of the runs."),
+    (r"Mortality rose by $5\%$ (see \citealp{kim2021}) in most of the cities.",
+     r"Mortality rose by $5\%$ (see \citealp{diaz2011}) in most of the cities."),
+])
+def test_each_citation_is_compared(tmp_path, quote, source):
+    assert check(tmp_path, quote, quote).status == OK
+    assert check(tmp_path, quote, source).status == WORDING
+
+
+def test_a_comparison_and_a_minus_at_the_end_of_a_formula(tmp_path):
+    quote = "The change was $<-$60 in all of the rural stations."
+    assert check(tmp_path, quote, "The change was $<-60$ in all of the rural stations.").status == OK
+    assert check(tmp_path, quote, "The change was $>-$60 in all of the rural stations.").status == WORDING
+
+
+def test_a_range_written_with_a_word(tmp_path):
+    quote = "Wavelengths of 400 to 700 nm were used in every measurement."
+    assert check(tmp_path, quote, r"Wavelengths of $400$--$700$\,nm were used in every measurement.").status == OK
+    assert check(tmp_path, quote, r"Wavelengths of $400$--$800$\,nm were used in every measurement.").status == WORDING
+
+
+def test_a_word_before_a_formula_is_not_printed_by_it(tmp_path):
+    quote = r"$6.73$ and \ours{} 1.8 were the values in each of the cities."
+    assert check(tmp_path, quote, r"$6.73$ and \ours{} $1.8$ were the values in each of the cities.").status == OK
+    assert check(tmp_path, quote, r"$9.91$ and \ours{} $1.8$ were the values in each of the cities.").status == WORDING
+
+
+def test_a_number_command_with_an_uncertainty_and_an_exponent(tmp_path):
+    quote = r"The values were \num{1.2 \pm 0.3 e-4} in all of the cities."
+    source = r"The values were (1.2 $\pm$ 0.3) $\times$ 10$^{-4}$ in all of the cities."
+    assert check(tmp_path, quote, source).status == OK
+    assert check(tmp_path, source, quote).status == OK
+    assert check(tmp_path, quote, source.replace("-4", "-5")).status == WORDING

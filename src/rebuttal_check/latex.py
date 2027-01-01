@@ -319,6 +319,10 @@ def _convert(s: str, ph: str, keep_math: bool = False, ref_ph: str | None = None
                 _, after = read_optional(s, j)
                 number, after = read_group(s, after)
                 if number and (base != "num" or _E_NUMBER.search(number)):
+                    if base == "num" and "\\pm" in number and not keep_math:
+                        out.append(carry(math_ph or ph, "math", number))
+                        i = after
+                        continue
                     if _E_NUMBER.search(number):  # \num{e-5} prints 10^{-5}
                         number = re.sub(r"^\s*(?=[eE])", "1", re.sub(r"(?<=\d)\s+(?=[eE])", "", number))
                     out.append(_convert(number, ph, keep_math, ref_ph, math_ph, notes) + " ")
