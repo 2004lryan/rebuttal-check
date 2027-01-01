@@ -34,6 +34,14 @@ _INTERVAL = re.compile(
     r"(?:\b(?:interval|range|window|domain|between|CI|CrI|HDI|IQR)\b(?:\s*\([^()]{0,12}\))?"
     r"\s*(?:of|is|was|were|from|in|to|=|:|,)?|\b(?:re)?(?:scaled|normali[sz]ed|clipped|mapped|restricted|limited)\s+to"
     r"|[=<>\u2208\u2264\u2265])\s*$", re.I)
+# A power of ten written partly as a formula: 10$^{-5}$, 1.2$\times$10$^{-5}$.
+_MATH = "[" + PLACEHOLDER + MATH_MARK + "]math:"
+_SPLIT_POWER = [
+    (re.compile(rf"(?<![\w.,])10\s*({_MATH})\s*(?=\^)"), r"\g<1>10"),
+    (re.compile(rf"\u00d7\s*({_MATH})(?=10\^)"), r"\1\\times "),
+    (re.compile(rf"({_MATH}[^{_MARK_END}]*\\(?:times|cdot))\s*{_MARK_END}\s*{_MATH}(?=10\^)"), r"\1 "),
+    (re.compile(rf"(?<![\w.,])(\d+(?:\.\d+)?)\s*({_MATH})\s*(?=\\(?:times|cdot)\s*10\^)"), r"\2\1"),
+]
 _CONTEXT = 80  # characters of the preceding text that decide how a word is read
 
 
@@ -76,6 +84,8 @@ def words(text: str, context: str = "") -> list[Word]:
     if previous[:1] in _MARKS and previous.endswith(_MARK_END):
         previous = _shown(previous[1:-1])
     pending = context[end:]
+    for split, joined in _SPLIT_POWER:
+        text = split.sub(joined, text)
     text = _CARRIED_OR_NUM_CITE.sub(without_citations, text)
     end = 0
     for m in _TOKEN.finditer(text):
@@ -99,6 +109,97 @@ def words(text: str, context: str = "") -> list[Word]:
             out.append(Word(part, raw, gap, *_symbols_before(previous, gap, part)))
             previous, gap = raw, ""
     return out
+
+
+class _Number(NamedTuple):
+    """A number in running text: ``factor``, times ten to the ``exponent`` if it has one."""
+
+    factor: str
+    exponent: str
+    words: int  # how many words it takes
+
+
+_NUMBER_WORDS = 5  # the most words that a number takes: "1", "2", "x", "10" and "5" of 1.2 x 10^5
+_RAISED = re.compile("(\\d+?)([\u00b9\u00b2\u00b3\u2070\u2074-\u2079]+)")  # 10\u2075 is one word
+_E_SIGN = re.compile("[+\u2212\u2013-]")
+_POWER_SIGN = re.compile("\\^?\\{?[+\u2212-]|\\^\\{?\u2013?|\u207b")
+
+
+def _raised(w: Word) -> tuple[str, str]:
+    """The digits of a word and its superscript digits."""
+    m = _RAISED.fullmatch(w.raw)
+    return (m.group(1), fold(m.group(2))) if m else (w.norm, "")
+
+
+def _number_at(words_: list[Word], first: bool = False) -> _Number | None:
+    """The number that begins at the first of ``words_``, or None. ``first``: nothing stands before it.
+
+    "1e-5", "10^-5" and "1 x 10^-5" are the same number, and so are ".05" and "0.05".
+    """
+    if not words_[0].norm[:1].isdecimal():
+        return None
+
+    def exponent(k: int, sign: re.Pattern) -> _Number | None:
+        if k < len(words_) and words_[k].norm.isdecimal() and sign.fullmatch(words_[k].gap):
+            return _Number(factor, words_[k].norm.lstrip("0") or "0", k + 1)
+        return None
+
+    k, whole, gap = 0, "", words_[0].gap
+    if re.search(r"(?<![\w.])\.$", gap) and (first or gap != "."):  # not "v.2" or "1...5"
+        whole = "0."
+    elif words_[0].norm.isdecimal() and len(words_) > 1 and words_[1].gap == ".":
+        k, whole = 1, words_[0].norm + "."
+    base, raised = _raised(words_[k])
+    m = re.fullmatch(r"(\d+)(x10|e\d*)?", base)
+    if not m:
+        return None
+    factor, suffix = whole + m.group(1), m.group(2) or ""
+    if suffix[:1] == "e":
+        return _Number(factor, suffix[1:].lstrip("0") or "0", k + 1) if suffix[1:] else exponent(k + 1, _E_SIGN)
+    plain = None if suffix or raised else _Number(factor, "", k + 1)
+    if factor == "10" and not suffix:
+        factor = "1"
+    elif not suffix:
+        if k + 2 < len(words_) and words_[k + 1].norm == "x":
+            k += 2
+        elif k + 1 < len(words_) and re.fullmatch("\\s*[\u00d7\u00b7*]\\s*", words_[k + 1].gap):
+            k += 1
+        else:
+            return plain
+        base, raised = _raised(words_[k])
+        if base != "10":
+            return plain
+    if raised:
+        return _Number(factor, raised, k + 1)
+    return exponent(k + 1, _POWER_SIGN) or plain
+
+
+def _numerals(words_: list[Word]) -> tuple[list[str], list[_Number]]:
+    """The normalised words, with the digits of "1e-5" and "1 x 10^-5" as those of 10^{-5}, and these numbers."""
+    out = [w.norm for w in words_]
+    if not re.search(r"\d", " ".join(out)):
+        return out, []
+    out = []
+    powers: list[_Number] = []
+    k = 0
+    while k < len(words_):
+        number = _number_at(words_[k:k + _NUMBER_WORDS])
+        if number and number.exponent:
+            out += [number.factor] * (number.factor != "1") + ["10", number.exponent]
+            powers.append(number)
+            k += number.words
+        else:
+            out += [part for part in _raised(words_[k]) if part]
+            k += 1
+    return out, powers
+
+
+def _powers_agree(formula: str, printed: list[_Number]) -> bool:
+    """Are the powers of ten that a PDF shows, such as "1e-5" or "10-5", those of a formula?"""
+    v = read_values(formula)
+    if not printed or len(printed) != len(v.exponents) or set(v.powers) != {"10"}:
+        return True
+    return [p.exponent for p in printed] == v.exponents and all(p.factor in ("1", *v.line) for p in printed)
 
 
 _MAY_HOLD_SYMBOLS = re.compile(r"[^\s\w.,;:()\[\]\"'/]")
@@ -155,7 +256,26 @@ def _symbols(words_: list[Word]) -> tuple[list[str], list[tuple[str, str, str]]]
     relations: list[str] = []
     signs: list[tuple[str, str, str]] = []
     joined = False  # is the last number in ``signs`` followed directly by this word?
-    for w in words_:
+    k = 0
+    while k < len(words_):
+        w = words_[k]
+        number = None if w.norm in _MARKS else _number_at(words_[k:k + _NUMBER_WORDS])
+        if number and number.exponent:
+            last = words_[k + number.words - 1]
+            if number.factor == "1":
+                signs.append(("10", w.sign, "line"))
+            else:
+                signs += [(number.factor, w.sign, "line"), ("10", "", "line")]
+            sign = last.sign if number.words > 1 else ""
+            if sign == "?" and (number.words > 2 or last.gap == "\u2212"):  # 1x10-5 is no range
+                sign = "-"
+            signs.append((number.exponent, sign, "exponents"))
+            if w.relation:
+                relations.append(w.relation)
+            k += number.words
+            joined = False
+            continue
+        k += 1
         if w.relation:
             relations.append(w.relation)
         if w.norm in _MARKS:
@@ -184,6 +304,16 @@ def _written(words_: list[Word], relation: bool = False) -> str:
         if w.raw is not before.raw or w.gap:  # not the second part of one word as written
             out += w.gap + w.raw
     return " ".join(out.replace(_MARK_END, " ").split())
+
+
+def _length(math: str) -> int:
+    """About how many words a formula prints, at most: ".05" may be printed as "0.05", which is two."""
+    return len(re.findall(r"\w+|(?<!\d)\.(?=\d)", re.sub(r"\\[A-Za-z]+", " ", math))) + 2
+
+
+def _reach(math: str) -> int:
+    """How many words of a source a formula may stand for: eight, or more when it is longer than that."""
+    return max(8, _length(math))
 
 
 def _cited(shown: str) -> set[str]:
@@ -319,9 +449,14 @@ def _number(words_: list[Word]) -> list[Word]:
     return words_[:n]
 
 
-def _splits_number(words_: list[Word]) -> bool:
-    """Would a boundary between these two words cut a decimal number?"""
-    return len(words_) == 2 and words_[1].gap == "." and words_[0].norm.isdigit() and words_[1].norm[:1].isdigit()
+def _splits_number(words_: list[Word], formula: str = "") -> bool:
+    """Would a boundary between these two words cut a decimal number, or a power of ten like one in ``formula``?"""
+    if len(words_) < 2 or not words_[1].norm[:1].isdigit():
+        return False
+    before, gap = words_[0].norm, words_[1].gap
+    if gap == ".":
+        return before.isdigit()
+    return before == "10" and bool(_POWER_SIGN.fullmatch(gap)) and "10" in read_values(formula).powers
 
 
 def _same_symbols(a: tuple[list[str], list[tuple[str, str, str]]], b: tuple[list[str], list[tuple[str, str, str]]],
@@ -332,7 +467,9 @@ def _same_symbols(a: tuple[list[str], list[tuple[str, str, str]]], b: tuple[list
         return False
     if pdf and not full and "\u2260" in relations_a + relations_b:  # some PDFs print only the equals sign of it
         relations_a = relations_b = []
-    signs_a = [s for s in a[1] if not pdf or full or s[2] == "line"]  # see formulas_agree_with_pdf
+    shown = {number for number, _, where in b[1] if where == "exponents"}
+    # See formulas_agree_with_pdf.
+    signs_a = [s for s in a[1] if not pdf or full or s[2] == "line" or s[0] in shown]
     return symbols_agree(relations_a, signs_a, relations_b, b[1])
 
 
@@ -367,13 +504,13 @@ def _span_agrees(stream: Stream, ph: Word, a: int, b: int, full: bool = False) -
 
 def _values_agree(stream: Stream, ph: Word, a: int, b: int, full: bool) -> bool:
     toks, disp, shown = stream.tokens, stream.display, ph.raw
-    plain = [t for t in toks[a:b] if t not in _MARKS]
+    plain, powers = _numerals([w for w in stream.words(a, b) if w.norm not in _MARKS])
     math = _math(shown)
     if b < len(toks) and toks[b].isdigit() and stream.gaps[b].endswith("[") and NUM_CITE.search(math) \
             and not any(t.isdigit() for t in plain):
         return False  # an interval stands right after these words
     if stream.kind == "pdf":
-        return formulas_agree_with_pdf(math, plain, full)
+        return formulas_agree_with_pdf(math, plain, full) and _powers_agree(math, powers)
     keys = _cited(shown)
     if keys:
         cited = set().union(*(_cited(disp[k]) for k in range(a, b) if toks[k] == REF_MARK))
@@ -394,18 +531,20 @@ def _edge_mismatch(stream: Stream, ph: Word, pos: int, step: int, full: bool) ->
     toks, n, shown = stream.tokens, len(stream.tokens), ph.raw
     if stream.kind == "pdf":
         # No further than the formula is long; not across a page break, where other text intervenes.
-        reach = min(8, len(re.findall(r"\w+", re.sub(r"\\[A-Za-z]+", " ", _math(shown)))) + 2)
+        reach = _length(_math(shown))
         edge = pos if step > 0 else pos - 1
         ahead = min(max(edge + step * reach, 0), n - 1)
         if not 0 <= edge < n or stream.pages[ahead] != stream.pages[edge]:
             return None
     else:
-        reach = 8
+        reach = _reach(_math(shown))
     span = (pos, pos)
     for t in range(reach + 1):
         a, b = (pos, pos + t) if step > 0 else (pos - t, pos)
         if a < 0 or b > n:
             break
+        if step > 0 and t and b < n and _splits_number(stream.words(b - 1, b + 1), _math(shown)):
+            continue
         if step < 0 and t == 0 and _cited(shown) and a and _cited(stream.display[a - 1]) and toks[a - 1] == REF_MARK:
             continue
         if _span_agrees(stream, ph, a, b, full):
@@ -416,7 +555,97 @@ def _edge_mismatch(stream: Stream, ph: Word, pos: int, step: int, full: bool) ->
     return _mismatch([ph], stream.words(*span)), span[1] - span[0]
 
 
-def _match_from(stream: Stream, q: list[Word], start: int, exact: bool = True, full: bool = False) -> Hit | None:
+def _same_number(quoted: list[Word], found: list[Word], first: bool) -> tuple[list[Word], list[Word]]:
+    """The words at the start of a quote and of the manuscript that are the same number, or none."""
+    a, b = _number_at(quoted, first), _number_at(found)
+    return (quoted[:a.words], found[:b.words]) if a and b and a[:2] == b[:2] else ([], [])
+
+
+def _joint_formulas(quoted: list[Word], mark: Word) -> list[int]:
+    """How many of the ``quoted`` words, formulas among them, one formula ``mark`` of the source may stand for.
+
+    A letter may have "$R^2$ = 0.91" or "10 m$^2$" where the source has one formula."""
+    if not any(w.norm == PLACEHOLDER for w in quoted):
+        return []
+    source, out = fold(mark.raw), []
+    for t, w in enumerate(quoted, 1):
+        if w.norm == PLACEHOLDER:
+            if not _math(w.raw).strip() or _cited(w.raw):
+                break
+        elif not (w.norm.isdecimal() or w.norm in source or not w.norm.isascii()):
+            break
+        part = quoted[:t]
+        formulas = [x for x in part if x.norm == PLACEHOLDER]
+        plain = [x for x in part if x.norm != PLACEHOLDER]
+        if not formulas or not plain:
+            continue
+        others = " ; ".join(_formula(x) for x in formulas)
+        if any(x.relation for x in part[1:]) or any(_compares(x) for x in formulas):
+            if not _compares(mark) and not read_values(_formula(mark)).unknown:
+                continue
+        if any(c.isdigit() for x in plain for c in x.norm):
+            same = formulas_agree_with_words(_math(mark.raw), _numerals(plain)[0], others=others)
+        else:
+            same = same_formulas(others, _formula(mark))
+        if same and _same_symbols(_symbols(part), _symbols([mark]), False, False):
+            out.append(t)
+    return out
+
+
+#: From a manuscript word and a quote word to the next ones, over words that differ by the mismatch, if any.
+_Step = tuple[int, int, "Mismatch | None"]
+
+
+@dataclass
+class _Known:
+    """What the searches for one quote from different starts have in common."""
+
+    failed: set[tuple[int, int, bool]] = field(default_factory=set)  # from here, no exact match
+    steps: dict[tuple[int, int], list[_Step]] = field(default_factory=dict)
+
+
+def _steps(stream: Stream, q: list[Word], i: int, j: int, full: bool) -> list[_Step]:
+    """The ways in which a formula, a citation or a number may match at manuscript word ``i``, quote word ``j``.
+
+    The last one should be tried first."""
+    toks, n_m = stream.tokens, len(stream.tokens)
+    out: list[_Step] = []
+    word = q[j]
+    mark = stream.words(i, i + 1)[0] if i < n_m and toks[i] in _MARKS else None
+    if word.norm == PLACEHOLDER:
+        formula = _math(word.raw)
+        for t in range(min(_reach(formula), n_m - i), -1, -1):
+            if t and i + t < n_m and _splits_number(stream.words(i + t - 1, i + t + 1), formula):
+                continue
+            agrees = word.raw == _MARK_DISPLAY[PLACEHOLDER] or _span_agrees(stream, word, i, i + t, full)
+            out.append((i + t, j + 1, None if agrees else _mismatch([word], stream.words(i, i + t))))
+    elif mark:
+        shown = mark.raw
+        most, reach = 0, _reach(_math(shown))
+        while most < reach and j + most < len(q) and q[j + most].norm != PLACEHOLDER and (
+                _ref_like(*q[j + most][:2], shown) if mark.norm == REF_MARK else _math_like(*q[j + most][:2])):
+            most += 1
+        least = 0 if j else 1  # a match does not begin with a mark that stands for nothing
+        for t in range(most, least - 1, -1):
+            if t and _splits_number(q[j + t - 1:j + t + 1]):
+                continue
+            agrees = mark.norm == REF_MARK or shown == _MARK_DISPLAY[MATH_MARK] or (
+                formulas_agree_with_words(_math(shown), _numerals(q[j:j + t])[0])
+                and _may_print(mark, q[j:j + t])
+                and _same_symbols(_symbols(q[j:j + t]), _symbols([mark]), False, full))
+            out.append((i + 1, j + t, None if agrees else _mismatch(q[j:j + t], [mark])))
+    elif word.norm[0].isdecimal() and toks[i][0].isdecimal():
+        quoted, found = _same_number(q[j:j + _NUMBER_WORDS], stream.words(i, min(i + _NUMBER_WORDS, n_m)), j == 0)
+        if [w.norm for w in quoted] != [w.norm for w in found]:
+            agrees = _same_symbols(_symbols(quoted), _symbols(found), stream.kind == "pdf", full)
+            out.append((i + len(found), j + len(quoted), None if agrees else _mismatch(quoted, found)))
+    if mark and mark.norm == MATH_MARK:
+        out += [(i + 1, j + t, None) for t in _joint_formulas(q[j:j + 8], mark)]
+    return out
+
+
+def _match_from(stream: Stream, q: list[Word], start: int, exact: bool = True, full: bool = False,
+                known: _Known | None = None) -> Hit | None:
     """The match of ``q`` that begins at manuscript word ``start``, or None.
 
     The quote's PLACEHOLDER may stand for up to eight manuscript words; a source's REF_MARK and
@@ -424,9 +653,11 @@ def _match_from(stream: Stream, q: list[Word], start: int, exact: bool = True, f
     to 150 words where a page break falls (footnotes, running header, a float at the top of the
     next page), and two quote words may be one PDF word ("intra-" "urban").
 
-    The numbers in formulas, the citation keys, and the signs and comparisons must agree. Without ``exact`` they may differ;
-    the match with the fewest differences is returned.
+    The numbers in formulas, the citation keys, and the signs and comparisons must agree. Without
+    ``exact`` they may differ; the match with the fewest differences is returned. ``known`` is
+    shared by the calls for the same quote.
     """
+    known = known or _Known()
     toks = stream.tokens
     n_m, n_q = len(toks), len(q)
     pdf = stream.kind == "pdf"
@@ -446,38 +677,22 @@ def _match_from(stream: Stream, q: list[Word], start: int, exact: bool = True, f
     seen: set[tuple[int, int, bool]] = set()
     while any(stacks):
         i, j, skipped, bad = next(s for s in stacks if s).pop()
-        if (i, j, skipped) in seen:
+        if (i, j, skipped) in seen or exact and (i, j, skipped) in known.failed:
             continue
         seen.add((i, j, skipped))
         if j == n_q:
             return Hit(start, i, bad)
-        qn, qr = q[j].norm, q[j].raw
-        if qn == PLACEHOLDER:
-            for t in range(min(8, n_m - i), -1, -1):
-                if t and i + t < n_m and _splits_number(stream.words(i + t - 1, i + t + 1)):
-                    continue
-                agrees = qr == _MARK_DISPLAY[PLACEHOLDER] or _span_agrees(stream, q[j], i, i + t, full)
-                push(i + t, j + 1, skipped, bad, None if agrees else _mismatch([q[j]], stream.words(i, i + t)))
+        qn = q[j].norm
+        if i >= n_m and qn != PLACEHOLDER:
             continue
-        if i >= n_m:
-            continue
-        m = toks[i]
-        if m == REF_MARK or m == MATH_MARK:
-            disp = stream.display[i]
-            most = 0
-            while most < 8 and j + most < n_q and q[j + most].norm != PLACEHOLDER and (
-                    _ref_like(*q[j + most][:2], disp) if m == REF_MARK else _math_like(*q[j + most][:2])):
-                most += 1
-            least = 0 if j else 1  # a match does not begin with a mark that stands for nothing
-            for t in range(most, least - 1, -1):  # the last one pushed, the shortest, is tried first
-                if t and _splits_number(q[j + t - 1:j + t + 1]):
-                    continue
-                agrees = m == REF_MARK or disp == _MARK_DISPLAY[MATH_MARK] or (
-                    formulas_agree_with_words(_math(disp), [w.norm for w in q[j:j + t]])
-                    and _may_print(stream.words(i, i + 1)[0], q[j:j + t])
-                    and _same_symbols(_symbols(q[j:j + t]), _symbols(stream.words(i, i + 1)), False, full))
-                push(i + 1, j + t, skipped, bad, None if agrees else _mismatch(q[j:j + t], stream.words(i, i + 1)))
-            continue
+        m = toks[i] if i < n_m else ""
+        if qn == PLACEHOLDER or m in _MARKS or qn[0].isdecimal() and m[0].isdecimal():
+            if (i, j) not in known.steps:
+                known.steps[i, j] = _steps(stream, q, i, j, full)
+            for to_i, to_j, more in known.steps[i, j]:
+                push(to_i, to_j, skipped, bad, more)
+            if qn == PLACEHOLDER or m in _MARKS:
+                continue
         if pdf and j + 1 < n_q and m.startswith(qn) and m != qn:
             joined, k = qn, j
             while k + 1 < n_q and len(joined) < len(m) and m.startswith(joined + q[k + 1].norm):
@@ -502,6 +717,28 @@ def _match_from(stream: Stream, q: list[Word], start: int, exact: bool = True, f
                 for k in stream.positions(qn):
                     if i < k <= i + _PAGE_SKIP and stream.pages[k] != page:
                         push(k, j, True, bad)
+    if exact:
+        known.failed |= seen
+    return None
+
+
+def _match_with_edges(stream: Stream, core: list[Word], lead: Word | None, trail: Word | None, start: int,
+                      full: bool, known: tuple[_Known, ...]) -> Hit | None:
+    """A match in which a formula of the source covers both a formula at an edge of the quote and the words by it."""
+    at_mark = stream.tokens[start] == MATH_MARK
+    if at_mark and not (lead and _joint_formulas([lead, *core[:7]], stream.words(start, start + 1)[0])):
+        return None
+    for (before, after), shared in zip(((None, trail), (lead, None), (lead, trail)), known):
+        if before is None and after is None or at_mark != bool(before):
+            continue
+        hit = _match_from(stream, [before] * bool(before) + core + [after] * bool(after), start, True, full, shared)
+        if hit is None or hit.end <= start:
+            continue
+        if before is None and lead and _edge_mismatch(stream, lead, start, -1, full):
+            continue
+        if after is None and trail and _edge_mismatch(stream, trail, hit.end, 1, full):
+            continue
+        return hit
     return None
 
 
@@ -517,16 +754,24 @@ def _find(stream: Stream, qwords: list[Word] | list[str], exact: bool, full: boo
     starts = set(stream.positions(first)) | set(stream.positions(REF_MARK)) | set(stream.positions(MATH_MARK))
     if stream.kind == "pdf":
         starts |= {k for k, t in enumerate(stream.tokens) if len(t) > len(first) and t.startswith(first)}
+    if _number_at(core[:_NUMBER_WORDS], first=True):  # the manuscript may write it differently
+        starts |= {k for k, t in enumerate(stream.tokens) if t[0].isdecimal()}
     hits: list[Hit] = []
+    known, with_edges = _Known(), (_Known(), _Known(), _Known())
+    joint = exact and stream.kind == "tex" and bool(lead or trail)
     for a in sorted(starts):
         if hits and a < hits[-1].end:
             continue
-        hit = _match_from(stream, core, a, exact, full)
+        hit = _match_from(stream, core, a, exact, full, known)
         if hit is None or hit.end <= a:
+            if joint and (hit := _match_with_edges(stream, core, lead, trail, a, full, with_edges)):
+                hits.append(hit)
             continue
         before = _edge_mismatch(stream, lead, a, -1, full) if lead else None
         after = _edge_mismatch(stream, trail, hit.end, 1, full) if trail else None
         if exact and (before or after):
+            if joint and (hit := _match_with_edges(stream, core, lead, trail, a, full, with_edges)):
+                hits.append(hit)
             continue
         hits.append(Hit(a, hit.end,
                         (before[:1] if before else ()) + hit.mismatches + (after[:1] if after else ()),

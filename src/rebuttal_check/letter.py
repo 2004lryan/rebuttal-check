@@ -369,6 +369,8 @@ def _md_to_text(raw: str, placeholder: str) -> str:
     t = re.sub(r"^\s*(```|~~~).*$", " ", t, flags=re.M)
     t = re.sub(r"^\s*>\s?", "", t, flags=re.M)
     t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"<sup>(.*?)</sup>", r"^\1 ", t)
+    t = re.sub(r"</?sub>", " ", t)
     marks: list[str] = []
 
     def stash(kind: str, source: str) -> str:  # out of reach of the Markdown rules below

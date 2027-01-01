@@ -292,3 +292,108 @@ def test_old_text_with_another_comparison_is_gone(tmp_path):
     old = "The effect was significant ($p > 0.05$) in summer."
     assert check(tmp_path, None, E.format("significant ($p < 0.05$)"), old=old).status == OK
     assert check(tmp_path, None, E.format("significant ($p > 0.05$)"), old=old).status == OLD_PRESENT
+
+
+R = "The rate was set to {} for all of the runs."
+T = "The effect was significant ({}) in all three groups."
+POWERS = ["1e-4", "$1e-4$", r"$1\times10^{-4}$", "$10^{-4}$", "10$^{-4}$", r"1$\times$10$^{-4}$", r"\num{1e-4}",
+          r"$\num{1e-4}$", r"10\textsuperscript{-4}", r"$1\mathrm{e}{-4}$"]
+MARKDOWN_POWERS = ["1e-4", "1E-4", "10^-4", "10^{-4}", "10\u207b\u2074", "1 \u00d7 10\u207b\u2074", "1x10^-4",
+                   "10<sup>-4</sup>", "$10^{-4}$", r"$1\times10^{-4}$"]
+
+
+@pytest.mark.parametrize("source", POWERS)
+def test_ways_to_write_a_power_of_ten(tmp_path, source):
+    for fmt, quotes in (("latex", POWERS), ("markdown", MARKDOWN_POWERS)):
+        for quote in quotes:
+            for sentence in (R, "The rate was set to {}."):
+                assert check(tmp_path, sentence.format(quote), sentence.format(source), fmt).status == OK, (fmt, quote)
+
+
+@pytest.mark.parametrize("source", ["1e-3", "1e4", "2e-4", "$10^{-3}$", "$10^{4}$", r"$2\times10^{-4}$", "$11^{-4}$",
+                                    r"$1.1\times10^{-4}$", r"\num{1e-3}", r"\num{1e4}", r"2$\times$10$^{-4}$"])
+def test_other_powers_of_ten_are_reported(tmp_path, source):
+    for fmt, quotes in (("latex", POWERS), ("markdown", MARKDOWN_POWERS)):
+        for quote in quotes:
+            assert check(tmp_path, R.format(quote), R.format(source), fmt).status == WORDING, (fmt, quote)
+
+
+SAME_NUMBERS = [
+    ("markdown", T.format("p < .05"), T.format("p < 0.05")),
+    ("markdown", T.format("p < 0.05"), T.format("p < .05")),
+    ("latex", T.format("p < .05"), T.format("p < 0.05")),
+    ("latex", T.format("p < 0.05"), T.format("p < .05")),
+    ("markdown", T.format("p < .05"), T.format("$p$ < 0.05")),
+    ("latex", T.format("$p <$ .05"), T.format("$p$ < 0.05")),
+    ("markdown", T.format("r = -.35"), T.format("r = -0.35")),
+    ("markdown", T.format("r = -0.35"), T.format("$r$ = $-$.35")),
+    ("markdown", ".05 was the level of all the tests.", "0.05 was the level of all the tests."),
+    ("markdown", "0.05 was the level of all the tests.", ".05 was the level of all the tests."),
+    ("markdown", "The level of all the tests was .05.", "The level of all the tests was 0.05."),
+    ("markdown", T.format("p = .03, 95% CI [.20, .50]"), T.format("p = 0.03, 95\\% CI [0.20, 0.50]")),
+    # Powers of ten with a factor, and lists of them.
+    ("markdown", R.format("2.5e-4"), R.format(r"2.5$\times$10$^{-4}$")),
+    ("latex", R.format(r"$2.5 \times$ 10$^{-4}$"), R.format(r"$2.5\times10^{-4}$")),
+    ("markdown", R.format("5 \u00d7 10\u2075"), R.format(r"$5\times10^5$")),
+    ("markdown", R.format("1e-3, 1e-4, and 1e-5"), R.format("$10^{-3}$, $10^{-4}$, and $10^{-5}$")),
+    ("markdown", R.format("-1e-4"), R.format("$-10^{-4}$")),
+    ("markdown", R.format("2\u00b9\u2070"), R.format("$2^{10}$")),
+    ("latex", R.format("$10^5$"), R.format(r"\num{e5}")),
+    # The same formula, typed partly as text.
+    ("markdown", A.format("$R^2$ = 0.91"), A.format("$R^2 = 0.91$")),
+    ("latex", A.format("R$^2$ = 0.91"), A.format("$R^2$ = 0.91")),
+    ("latex", A.format("$-80^\\circ$C"), A.format("$-80\\,^\\circ\\mathrm{C}$")),
+    ("latex", "The area of each of the sites was 3.5 m$^2$.", "The area of each of the sites was $3.5\\,\\mathrm{m}^2$."),
+    # Ranges, deviations and fractions.
+    ("latex", A.format("$5$--$10$"), A.format(r"\numrange{5}{10}")),
+    ("latex", A.format("$5-10$"), A.format(r"\numrange{5}{10}")),
+    ("latex", A.format(r"91.2\textpm0.3"), A.format(r"91.2\textpm0.3")),
+    ("latex", A.format(r"$91.2\pm0.3$"), A.format(r"$91.2_{\pm 0.3}$")),
+    ("latex", A.format("$1/2$"), A.format(r"\nicefrac{1}{2}")),
+    # Longer than eight words.
+    ("latex", "The difference was significant, $t(28) = 2.10$, $p = .045$, $d = 0.77$.",
+     "The difference was significant, t(28) = 2.10, p = 0.045, d = 0.77."),
+]
+
+OTHER_NUMBERS = [
+    ("markdown", T.format("p < .05"), T.format("p < 0.5")),
+    ("markdown", T.format("p < .05"), T.format("p < 0.005")),
+    ("markdown", T.format("p < .05"), T.format("p < 1.05")),
+    ("markdown", T.format("p < .05"), T.format("p > 0.05")),
+    ("markdown", T.format("r = .35"), T.format("r = -0.35")),
+    ("markdown", T.format("version v.2"), T.format("version v 0.2")),
+    ("markdown", "We describe it in Section 5. 12 samples were used.",
+     "We describe it in Section 5. 0.12 samples were used."),
+    ("markdown", R.format("1e-3, 1e-4, and 1e-5"), R.format("$10^{-3}$, $10^{-4}$, and $10^{-6}$")),
+    ("markdown", R.format("-1e-4"), R.format("$10^{-4}$")),
+    ("latex", A.format("$5$--$10$"), A.format(r"\numrange{5}{12}")),
+    ("latex", A.format(r"$91.2\pm0.3$"), A.format(r"$91.2_{\pm 0.4}$")),
+    ("latex", A.format("R$^2$ = 0.91"), A.format("$R^2 = 0.81$")),
+    ("latex", A.format("$0.91$ now"), A.format("$0.91$")),
+]
+
+
+@pytest.mark.parametrize("fmt,quote,source", SAME_NUMBERS)
+def test_same_numbers_written_differently_are_ok(tmp_path, fmt, quote, source):
+    assert check(tmp_path, quote, source, fmt).status == OK
+
+
+@pytest.mark.parametrize("fmt,quote,source", OTHER_NUMBERS)
+def test_other_numbers_are_reported(tmp_path, fmt, quote, source):
+    assert check(tmp_path, quote, source, fmt).status == WORDING
+
+
+@pytest.mark.parametrize("quote,printed,status", [
+    ("1e-4", "1 \u00d7 10-4", OK),
+    ("$10^{-4}$", "1e-4", OK),
+    (r"$1\times10^{-4}$", "10-4", OK),
+    (r"$1\times10^{-4}$", "10", OK),  # without the superscript
+    (".05", "0.05", OK),
+    ("$10^{-4}$", "1e-3", WORDING),
+    ("$10^{-4}$", "1e4", WORDING),
+    (r"$1\times10^{-4}$", "2 \u00d7 10-4", WORDING),
+    (".05", "0.5", WORDING),
+])
+def test_numbers_against_a_pdf(tmp_path, quote, printed, status):
+    for sentence in (R, "The rate was set to {}."):
+        assert check(tmp_path, sentence.format(quote), None, "markdown", pdf=sentence.format(printed)).status == status

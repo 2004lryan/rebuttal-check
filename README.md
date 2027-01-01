@@ -234,11 +234,13 @@ a reference next to the quote, all page and line references in the response appl
   ligatures and accents do not matter, and numeric citations like `[12]` are ignored.
   Signs and comparison symbols do matter (see below).
 - **Math, citations and cross-references** in a quote (`$...$`, `\cite{}`, `\ref{}`) may stand
-  for up to eight words of a PDF or of the source.
+  for up to eight words of a PDF or of the source, or more when the formula itself is longer.
 - **Numbers in formulas must agree**: `$0.91$` in the letter does not pass for `$0.84$`, `0.84` or
-  a printed 0.84, also at the start or end of a quote. `1{,}204` and `1204`, `.05` and `0.05`,
-  `1/2` and `\frac{1}{2}`, `1.2e-5` and `1.2\times10^{-5}` are the same number. A command
-  the tool does not know, such as your own `\nTrain`, may stand for any number.
+  a printed 0.84, also at the start or end of a quote. `1{,}204` and `1204`, `1/2` and
+  `\frac{1}{2}`, `5-10` and `\numrange{5}{10}` are the same there. A command the tool does not
+  know, such as your own `\nTrain`, may stand for any number.
+- **Two notations are read as the same number everywhere**, in formulas and in plain text: `.05`
+  and `0.05`; `1e-4`, `10^-4`, `10⁻⁴`, `$10^{-4}$`, `$1\times10^{-4}$` and `\num{1e-4}`.
 - **Signs and comparisons must agree**, in formulas and in plain text: `-0.35` does not pass for
   `0.35`, `$10^{-3}$` for `$10^{3}$`, or `p < 0.05` for `p > 0.05` or `p = 0.05`. `-`, `−` and
   `$-$`, or `<=`, `≤` and `\leq`, are the same symbol. A dash that may be a hyphen or a range
@@ -346,8 +348,8 @@ for result in check_items(items, load(["revised.tex"]), settings=Settings(simila
 - An interval of two integers that no such words introduce, as in "ages [18, 65] were included",
   is ignored like a citation. Decimal numbers in brackets are always compared.
 - Against a PDF, superscripts, subscripts, fractions and bracketed integers such as `$[2, 40]$`
-  are not compared, because PDF text does not show reliably where they belong. Give the LaTeX
-  source as well.
+  are not compared, because PDF text does not show reliably where they belong. Only a power of
+  ten that the text shows, as in `1e-4`, is. Give the LaTeX source as well.
 - A letter with its own bibliography may use other citation keys than the manuscript for the same
   papers; such quotes are reported as `wording differs` with both keys.
 - Section references are not checked.

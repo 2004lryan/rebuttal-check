@@ -18,7 +18,15 @@ _THOUSANDS = re.compile(r"[1-9]\d{0,2}(?:(?:\{,\}|\\,|\{\\,\})\d{3})+(?!\d)(?:\.
 _COMMA_THOUSANDS = re.compile(r"[1-9]\d{0,2}(?:,\d{3})+(?!\d)(?:\.\d+)?")
 _DECIMAL_COMMA = re.compile(r"\d+\{,\}\d+")
 _PLAIN = re.compile(r"\d+(?:\.\d+)?|\.\d+")
-_E_NOTATION = re.compile(r"[eE]([+\u2212-]?\d+)")
+# 1e-5, also as 1\mathrm{e}{-5} or 1\text{e-}5
+_E_NOTATION = re.compile(
+    r"(?:\\[,!]|\s)*(?:[eE]|\\(?:mathrm|textrm|text|mathtt|texttt)\s*\{\s*[eE](?P<inner>[+\u2212-]?)\s*\})\s*"
+    r"(?:\{\s*(?P<group>[+\u2212-]?\d+)\s*\}|(?P<sign>\{?[+\u2212-]?\}?)(?P<digits>\d+))")
+# The factor of 1\times10^{-5}, which is the same number as 10^{-5}
+_UNIT_FACTOR = re.compile(r"1(?:\s|\\[,;:! ]|[{}])*(?:\\(?:times|cdot)(?![A-Za-z])|[\u00d7\u00b7*])"
+                          r"(?=(?:\s|\\[,;:! ]|[{}])*10\s*\}?\s*\^)")
+_DEVIATION = re.compile(r"(?:\s|\\(?:script|scriptscript|text)style(?![A-Za-z])|\\[,;:! ]|[{(])*"
+                        r"(?:\\pm(?![A-Za-z])|\u00b1)")
 _LENGTH = re.compile(r"\s*=?\s*-?[\d.]+\s*(?:pt|mm|cm|in|em|ex|mu|bp|pc|sp)\b")
 
 _DASHES = "-\u2010\u2011\u2012\u2013\u2212"
@@ -40,6 +48,8 @@ mathopen mathclose mathstrut strut limits nolimits added highlight newtext revis
 _STACKED = {"frac": 2, "dfrac": 2, "tfrac": 2, "cfrac": 2, "nicefrac": 2, "sfrac": 2, "binom": 2, "dbinom": 2,
             "tbinom": 2, "overset": 2, "underset": 2, "stackrel": 2, "substack": 1}
 _DROP_ARGS = {"tag": 1, "mspace": 1, "rule": 2, "raisebox": 1, "notag": 0, "nonumber": 0}
+# Commands that print a range of their two arguments.
+_RANGES = {"numrange", "SIrange", "qtyrange"}
 _LENGTHS = {"kern", "mkern", "hskip", "mskip"}
 
 #: Commands of LaTeX and common packages that print no number. Any other command may be one of the
@@ -152,31 +162,42 @@ def _scan(s: str, v: Values, where: str, comma_groups: bool, before: _Before) ->
     while i < n:
         c = s[i]
         if c.isdigit() or (c == "." and s[i + 1:i + 2].isdigit()):
+            factor = _UNIT_FACTOR.match(s, i)
+            if factor:
+                i = factor.end()
+                continue
             m = _THOUSANDS.match(s, i) or (comma_groups and _COMMA_THOUSANDS.match(s, i)) or None
             if m:
-                store(m.group(0))
+                value = m.group(0)
             else:
                 m = _DECIMAL_COMMA.match(s, i)
                 if m:
-                    store(m.group(0).replace("{,}", "."))
+                    value = m.group(0).replace("{,}", ".")
                 else:
                     m = _PLAIN.match(s, i)
                     if not m:  # a digit of another script
                         i += 1
                         continue
-                    store(m.group(0))
+                    value = m.group(0)
             i = m.end()
             after_number = True
             e = _E_NOTATION.match(s, i)
+            if not e or value != "1":  # 1e-5 is 10^{-5}
+                store(value)
             if e:  # 1.2e-5, as in \num{1.2e-5}
                 store("10")
                 v.powers.append("10")
-                v.exponents.append(e.group(1).lstrip("+-\u2212"))
-                v.signs.append((v.exponents[-1], "-" if e.group(1)[0] in "-\u2212" else "", "exponents"))
+                power = "".join(e.group("inner", "group", "sign", "digits")[k] or "" for k in range(4))
+                v.exponents.append(re.sub(r"\D", "", power).lstrip("0") or "0")
+                v.signs.append((v.exponents[-1], "-" if re.search("[\u2212-]", power) else "", "exponents"))
                 i = e.end()
             continue
         if c in "^_":
             arg, i = _argument(s, i + 1)
+            if c == "_" and after_number and _DEVIATION.match(arg):  # 91.2_{\pm0.3} states the same as 91.2\pm0.3
+                _scan(arg, v, where, comma_groups, _Before())
+                after_number = False
+                continue
             power = c == "^" and after_number and where in ("line", "stacked")
             if power and re.search(r"\d", arg):
                 v.powers.append(v.line[-1])
@@ -235,6 +256,13 @@ def _command(s: str, i: int, v: Values, where: str, comma_groups: bool, before: 
             arg, j = _argument(s, j)
             _scan(arg, v, "stacked" if where == "line" else where, comma_groups, _Before(sign=before.sign))
             before.item()
+        return j
+    if name in _RANGES:
+        _, j = read_optional(s, j)
+        for sign in ("", "?"):  # like the dash of 5-10
+            arg, j = read_group(s, j)
+            _scan(arg or "", v, where, comma_groups, _Before(sign=sign))
+        before.item()
         return j
     if name in _KEEP_ONE:
         count, keep = _KEEP_ONE[name]
@@ -329,6 +357,7 @@ def symbols_before(previous: str, gap: str, word: str) -> tuple[str, str]:
     """
     gap = gap.replace("\u207b", "^-").replace("~", "\u223c").replace("!=", "\u2260")
     gap = re.sub("[$\u20ac\u00a3\u00a5\\\\]", "", unicodedata.normalize("NFKC", gap))
+    gap = gap.replace("{", "")  # "10^{-4}" outside a formula
     gap = re.sub("[\"'*_`\u2018\u2019\u201c\u201d]", ",", gap)
     gap = re.sub("-{3,}|\u2014", ",", gap)
     uncertain = re.search(f"[{_DASHES}]\\s+$|(?<![{_DASHES}])--$", gap)
@@ -359,9 +388,9 @@ def _groups(numbers: list[str] | tuple[str, ...]) -> Counter:
 def formulas_agree_with_words(formulas: str, plain: list[str], *, others: str = "", refs: bool = False) -> bool:
     """Do ``formulas`` (LaTeX) state the numbers in the words ``plain`` and the formulas ``others``?
 
-    The scripts of symbols may be missing from the words (R for R^2), and "1.2e-5" is accepted for
-    1.2\\times10^{-5}. Bracketed integers may have been removed from the words as a numeric
-    citation. With ``refs``, the words may hold more numbers: those of a printed reference.
+    The scripts of symbols may be missing from the words (R for R^2). Bracketed integers may have
+    been removed from the words as a numeric citation. With ``refs``, the words may hold more
+    numbers: those of a printed reference.
     """
     return _agree_with_words(formulas, tuple(w for w in plain if any(c.isdigit() for c in w)), others, refs)
 
@@ -372,14 +401,12 @@ def _agree_with_words(formulas: str, plain: tuple[str, ...], others: str, refs: 
     fixed = _groups(read_values(others).all())
     for src in (formulas, NUM_CITE.sub(" ", formulas)):
         v = read_values(src)
-        bases = Counter(_groups([p for p in v.powers if p == "10"]))
-        for optional in (Counter(), bases):
-            need = _groups(v.line + v.exponents) - optional
-            may = need + _groups(v.scripts)
-            if need - (found + fixed):
-                continue
-            if v.unknown or not (fixed if refs else found + fixed) - may:
-                return True
+        need = _groups(v.line + v.exponents)
+        may = need + _groups(v.scripts)
+        if need - (found + fixed):
+            continue
+        if v.unknown or not (fixed if refs else found + fixed) - may:
+            return True
     return False
 
 

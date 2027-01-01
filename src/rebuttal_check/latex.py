@@ -38,7 +38,8 @@ _SPACE = {",", ";", ":", "!", " ", "\\", "quad", "qquad", "newline", "par", "lin
           "enspace", "thinspace", "\n", "\t", "/"}
 _ESCAPES = {"%": "%", "&": "&", "$": "$", "#": "#", "_": "_", "{": "{", "}": "}",
             "textbackslash": "\\", "ldots": "...", "dots": "...", "textendash": "-",
-            "textemdash": "-", "textminus": "\u2212", "textless": "<", "textgreater": ">", "ss": "ss", "o": "o", "O": "O", "ae": "ae", "AE": "AE",
+            "textemdash": "-", "textminus": "\u2212", "textpm": "\u00b1", "texttimes": "\u00d7",
+            "textless": "<", "textgreater": ">", "ss": "ss", "o": "o", "O": "O", "ae": "ae", "AE": "AE",
             "oe": "oe", "OE": "OE", "aa": "a", "AA": "A", "l": "l", "L": "L", "i": "i",
             "j": "j", "S": "", "P": "", "textregistered": "", "texttrademark": "",
             "copyright": "", "LaTeX": "LaTeX", "TeX": "TeX", "-": ""}
@@ -54,6 +55,8 @@ leavevmode begingroup endgroup bgroup egroup hfill vfill hrulefill dotfill slopp
 onehalfspacing doublespacing balance flushbottom raggedbottom FloatBarrier makeatletter makeatother
 frontmatter mainmatter backmatter listoffigures listoftables printbibliography allowbreak nobreak break
 unskip ignorespaces textdegree textmu textperiodcentered textbullet textasciitilde textquotesingle""".split())
+# Commands outside math whose two arguments are numbers, which print with something between them.
+_NUMBER_PAIRS = {"numrange", "SIrange", "qtyrange", "nicefrac", "sfrac"}
 _SKIP_ENVS = {"tikzpicture", "pgfpicture", "comment", "filecontents", "filecontents*"}
 # Environments followed by arguments that are not text: name -> number of mandatory arguments.
 _ENV_ARGS = {"tabular": 1, "tabular*": 2, "tabularx": 2, "tabulary": 2, "array": 1,
@@ -69,6 +72,12 @@ _RELATION_COMMANDS = {"lt": "<", "gt": ">", "le": "\u2264", "leq": "\u2264", "le
                       "ge": "\u2265", "geq": "\u2265", "geqslant": "\u2265", "geqq": "\u2265", "ne": "\u2260",
                       "neq": "\u2260", "ll": "\u226a", "gg": "\u226b", "approx": "\u2248", "sim": "\u2248",
                       "simeq": "\u2248"}
+
+
+# The end of the argument of \num{1e-5}; 10 before \textsuperscript{-5}, and that argument.
+_E_NUMBER = re.compile(r"(?:^|\d)\s*[eE][+-]?\d+\s*$")
+_POWER_OF_TEN = re.compile(r"(?<![\d.,])10$")
+_EXPONENT = re.compile(r"\s*\{\s*(?:\$?[-\u2212\u2013+]\$?|\\textminus(?:\s|\{\})*)?\s*\$?\d+\$?\s*\}")
 
 
 def strip_comments(src: str) -> str:
@@ -297,6 +306,27 @@ def _convert(s: str, ph: str, keep_math: bool = False, ref_ph: str | None = None
                     args.append(a or "")
                 out.append(" " + _convert(args[keep], ph, keep_math, ref_ph, math_ph, notes) + " ")
                 i = j
+                continue
+            if base in _NUMBER_PAIRS:
+                _, j = read_optional(s, j)
+                a, j = read_group(s, j)
+                b, j = read_group(s, j)
+                pair = f"\\{base}{{{a or ''}}}{{{b or ''}}}"
+                out.append(s[i:j] if keep_math else carry(math_ph or ph, "math", pair))
+                i = j
+                continue
+            if base in ("num", "SI", "qty"):
+                _, after = read_optional(s, j)
+                number, after = read_group(s, after)
+                if number and _E_NUMBER.search(number):  # \num{e-5} prints 10^{-5}
+                    number = re.sub(r"^\s*(?=[eE])", "1", re.sub(r"(?<=\d)\s+(?=[eE])", "", number))
+                    out.append(_convert(number, ph, keep_math, ref_ph, math_ph, notes) + " ")
+                    i = after
+                    continue
+            if base == "textsuperscript" and _POWER_OF_TEN.search("".join(out[-3:])) and _EXPONENT.match(s, j) \
+                    and "\ue000" <= (math_ph or ph) <= "\ue002":
+                exponent, i = read_group(s, j)
+                out.append(carry(math_ph or ph, "math", f"^{{{(exponent or '').replace('$', '')}}}"))
                 continue
             # Any other command: drop the name and an optional argument, keep braced text.
             if len(name) > 1:
